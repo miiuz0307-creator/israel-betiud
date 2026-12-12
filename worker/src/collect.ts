@@ -201,6 +201,9 @@ export async function knessetSync() {
         raw: v,
       })).filter((x: any) => x.knesset_vote_id);
       if (!rows.length) break;
+      const rawCount = rows.length;
+      const seen = new Set();
+      for (let i = rows.length - 1; i >= 0; i--) { if (seen.has(rows[i].knesset_vote_id)) rows.splice(i, 1); else seen.add(rows[i].knesset_vote_id); }
       try {
         const vecs = await embed(rows.map((x: any) => [x.title, x.subject].filter(Boolean).join(" – ") || "הצבעה"), "embed_votes");
         rows.forEach((x: any, i: number) => (x.embedding = vec(vecs[i])));
@@ -208,9 +211,9 @@ export async function knessetSync() {
       const { error } = await sb.from("knesset_votes").upsert(rows, { onConflict: "knesset_vote_id" });
       if (error) throw new Error(error.message);
       total += rows.length;
-      cfg.cursor = rows[rows.length - 1].knesset_vote_id;
+      cfg.cursor = Math.max(...rows.map((x: any) => Number(x.knesset_vote_id)));
       await saveSetting("knesset", cfg);
-      if (rows.length < 100) break;
+      if (rawCount < 100) break;
     }
     // embeddings for votes stored before a Gemini key existed
     try {
