@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { sb, logActivity } from "@/lib/supabase";
-import { Empty, Status, fmtBytes, fmtDate, fmtDur, useRows, Icon } from "@/components/ui";
+import { Empty, Status, fmtDate, fmtDur, useRows, Icon } from "@/components/ui";
 import { useMe, canEdit } from "@/components/Shell";
 
 const RIGHTS: Record<string, string> = {
-  unknown: "לא ידוע – לבדיקה", authorized: "מורשה לשימוש", licensed: "ברישיון", public_domain: "נחלת הכלל", restricted: "מוגבל – אסור לפרסום",
+  unknown: "לא ידוע – לבדיקה", authorized: "מורשה לשימוש", licensed: "ברישיון", public_domain: "נחלת הכלל", restricted: "ניתוח בלבד – בלי עריכה",
 };
 const MAX_BYTES = 50 * 1024 * 1024;
 
@@ -55,6 +55,10 @@ export default function Studio() {
   }
 
   const jobFor = (id: string) => jobs.rows.find((j) => j.media_id === id);
+  async function analyze(m: any) {
+    const r = await fetch("/api/analyze", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mediaId: m.id }) });
+    const j = await r.json(); if (!r.ok) alert(j.error); else media.reload();
+  }
 
   return (
     <div className="grid" style={{ gap: 20 }}>
@@ -65,26 +69,28 @@ export default function Studio() {
         {media.error && <div className="err">{media.error}</div>}
         {!media.loading && media.rows.length === 0 ? <Empty title="עדיין לא נקלט אף סרטון" text="העלה סרטון אמיתי בטופס למעלה כדי להתחיל." /> : (
           <div className="table-wrap"><table>
-            <thead><tr><th></th><th>כותרת</th><th>סטטוס</th><th>משך</th><th>רזולוציה</th><th>גודל</th><th>זכויות</th><th>נקלט</th><th></th></tr></thead>
+            <thead><tr><th></th><th>כותרת</th><th>קובץ</th><th>ניתוח</th><th>משך</th><th>רזולוציה</th><th>זכויות</th><th>נקלט</th><th></th></tr></thead>
             <tbody>
               {media.rows.map((m) => {
                 const j = jobFor(m.id);
                 return (
                   <tr key={m.id}>
-                    <td>{thumbs[m.id] ? <img className="media-thumb" src={thumbs[m.id]} alt="" /> : <div className="media-thumb" />}</td>
+                    <td>{thumbs[m.id] || m.metadata?.thumb_url ? <img className="media-thumb" src={thumbs[m.id] ?? m.metadata.thumb_url} alt="" /> : <div className="media-thumb" />}</td>
                     <td><div style={{ fontWeight: 600 }}>{m.title}</div>
                       {m.original_url && <a className="small muted ltr" href={m.original_url} target="_blank" rel="noreferrer">מקור ↗</a>}
                       {m.error && <div className="small" style={{ color: "var(--red)" }}>{m.error}</div>}
                     </td>
                     <td><Status s={m.status} />{j && (j.status === "running" || j.status === "queued") && <div className="progress" style={{ marginTop: 6, width: 90 }}><div style={{ width: `${j.progress}%` }} /></div>}</td>
+                    <td><Status s={m.analysis_status} />{m.analysis_error && <div className="small muted" style={{ maxWidth: 220 }}>{m.analysis_error}</div>}</td>
                     <td>{fmtDur(m.duration_sec)}</td>
                     <td className="ltr">{m.width ? `${m.width}×${m.height}` : "—"}</td>
-                    <td>{fmtBytes(m.size_bytes)}</td>
                     <td><span className={`badge ${m.rights === "restricted" ? "red" : m.rights === "unknown" ? "warn" : "ok"}`}>{RIGHTS[m.rights]}</span></td>
                     <td className="small muted">{fmtDate(m.created_at)}</td>
                     <td className="row" style={{ flexWrap: "nowrap" }}>
                       {m.storage_path && <button className="btn ghost sm" onClick={() => openPreview(m)}><Icon name="play" />צפייה</button>}
-                      {canEdit(me.role) && m.status === "failed" && <button className="btn ghost sm" onClick={() => requeue(m)}>נסה שוב</button>}
+                      {m.original_url && !m.storage_path && <a className="btn ghost sm" href={m.original_url} target="_blank" rel="noreferrer"><Icon name="play" />מקור</a>}
+                      {canEdit(me.role) && m.status === "failed" && m.storage_path && <button className="btn ghost sm" onClick={() => requeue(m)}>נסה שוב</button>}
+                      {canEdit(me.role) && !m.generated && ["none", "failed", "skipped", "done"].includes(m.analysis_status) && m.status !== "failed" && <button className="btn ghost sm" onClick={() => analyze(m)}>{m.analysis_status === "none" ? "נתח" : "נתח שוב"}</button>}
                     </td>
                   </tr>
                 );
@@ -130,6 +136,7 @@ function IngestForm({ sources, onDone }: { sources: any[]; onDone: () => void })
   const [rights, setRights] = useState("unknown");
   const [rightsNotes, setRightsNotes] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [autoAnalyze, setAutoAnalyze] = useState(true);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -141,15 +148,24 @@ function IngestForm({ sources, onDone }: { sources: any[]; onDone: () => void })
     if (file && file.size > MAX_BYTES) return setErr(`הקובץ גדול מ-50MB. כרגע זו המגבלה של האחסון; אפשר להגדיל אותה בהגדרות Supabase.`);
     setBusy(true);
     try {
+      if (mode === "url") {
+        setStep("שולח לניתוח…");
+        const r = await fetch("/api/analyze-link", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url, title, rights, rightsNotes, sourceId, publishedAt }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error);
+        setTitle(""); setUrl(""); onDone(); return;
+      }
       const { data: u } = await sb().auth.getUser();
       setStep("יוצר רשומה…");
       const { data: m, error } = await sb().from("media_items").insert({
         title: title || file?.name || url,
-        original_url: mode === "url" ? url : url || null,
+        original_url: url || null,
         source_id: sourceId || null,
         published_at: publishedAt ? new Date(publishedAt).toISOString() : null,
         rights, rights_notes: rightsNotes || null,
         mime: file?.type || null,
+        editable: ["authorized", "licensed", "public_domain"].includes(rights),
+        analysis_status: autoAnalyze ? "queued" : "none",
         size_bytes: file?.size ?? null,
         kind: "video",
         created_by: u.user?.id,
@@ -182,7 +198,7 @@ function IngestForm({ sources, onDone }: { sources: any[]; onDone: () => void })
       <h2><Icon name="upload" /> קליטת סרטון</h2>
       <div className="tabs">
         <button type="button" className={`tab ${mode === "file" ? "on" : ""}`} onClick={() => setMode("file")}>העלאת קובץ</button>
-        <button type="button" className={`tab ${mode === "url" ? "on" : ""}`} onClick={() => setMode("url")}>קישור ישיר לקובץ</button>
+        <button type="button" className={`tab ${mode === "url" ? "on" : ""}`} onClick={() => setMode("url")}>הדבקת קישור לניתוח</button>
       </div>
       {err && <div className="err">{err}</div>}
       <div className="grid g2" style={{ gap: 12 }}>
@@ -190,7 +206,8 @@ function IngestForm({ sources, onDone }: { sources: any[]; onDone: () => void })
           {mode === "file" ? (
             <div className="field"><label>קובץ וידאו (עד 50MB)</label><input ref={fileRef} className="input" type="file" accept="video/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></div>
           ) : (
-            <div className="field"><label>קישור ישיר לקובץ וידאו (mp4 וכו׳) ממקור מורשה</label><input className="input ltr" type="url" value={url} onChange={(e) => setUrl(e.target.value)} required placeholder="https://…/video.mp4" /></div>
+            <div className="field"><label>קישור ליוטיוב או לקובץ וידאו ישיר</label><input className="input ltr" type="url" value={url} onChange={(e) => setUrl(e.target.value)} required placeholder="https://www.youtube.com/watch?v=…" />
+              <span className="small muted">יוטיוב: ניתוח בצפייה בלבד, בלי להוריד ובלי לערוך. קובץ ישיר: נקלט, ואם הזכויות מוסדרות – גם ייערך.</span></div>
           )}
           <div className="field"><label>כותרת</label><input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="למשל: נאום בכנסת, דיון תקציב" /></div>
           {mode === "file" && <div className="field"><label>קישור למקור המקורי (מומלץ)</label><input className="input ltr" type="url" value={url} onChange={(e) => setUrl(e.target.value)} /></div>}
@@ -211,8 +228,11 @@ function IngestForm({ sources, onDone }: { sources: any[]; onDone: () => void })
           <div className="field"><label>הערת זכויות</label><input className="input" value={rightsNotes} onChange={(e) => setRightsNotes(e.target.value)} placeholder="למשל: שידור ערוץ הכנסת, אישור בכתב מ…" /></div>
         </div>
       </div>
-      <div className="row"><button className="btn red" disabled={busy}>{busy ? step || "עובד…" : "קלוט ושלח לעיבוד"}</button>
-        <span className="small muted">השרת יבדוק את הקובץ, יחשב טביעת אצבע למניעת כפילויות, ויפיק תמונה ממוזערת.</span></div>
+      <div className="row">
+        <button className="btn red" disabled={busy}>{busy ? step || "עובד…" : mode === "url" ? "שלח לניתוח" : "קלוט ושלח לעיבוד"}</button>
+        {mode === "file" && <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={autoAnalyze} onChange={(e) => setAutoAnalyze(e.target.checked)} /> נתח אוטומטית (תמלול, ציטוטים, השוואות)</label>}
+        <span className="small muted">עריכת וידאו אוטומטית תתבצע רק כשמצב הזכויות הוא "מורשה", "ברישיון" או "נחלת הכלל".</span>
+      </div>
     </form>
   );
 }

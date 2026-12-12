@@ -1,14 +1,74 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { sb, logActivity } from "@/lib/supabase";
-import { Empty, fmtDate, useRows, SECTIONS, Status } from "@/components/ui";
+import { Empty, fmtDate, useRows, SECTIONS, Status, Relation } from "@/components/ui";
 import { useMe, canReview } from "@/components/Shell";
+
+const SRC_SELECT = "*, statements(quote_text, start_sec, end_sec, said_at, speaker_uncertain, speakers(name)), media_items(id, title, original_url, published_at, rights, storage_path, editable, metadata, sources(name))";
+
+function SourcePlayer({ s }: { s: any }) {
+  const m = s.media_items, st = s.statements;
+  const [url, setUrl] = useState<string | null>(null);
+  const start = Math.max(0, Math.floor((st?.start_sec ?? 0) - 1)), end = Math.ceil((st?.end_sec ?? 0) + 1);
+  useEffect(() => {
+    if (m?.storage_path) sb().storage.from("media").createSignedUrl(m.storage_path, 3600).then(({ data }) => setUrl(data?.signedUrl ?? null));
+  }, [m?.storage_path]);
+  const yid = m?.metadata?.youtube_id;
+  return (
+    <div style={{ flex: 1, minWidth: 260 }}>
+      <div className="small" style={{ fontWeight: 700, marginBottom: 4 }}>{s.note ?? "מקור"} · {fmtDate(st?.said_at ?? m?.published_at)}</div>
+      {m?.storage_path && url ? (
+        <video src={`${url}#t=${start}${st?.end_sec ? `,${end}` : ""}`} controls preload="metadata" style={{ width: "100%", borderRadius: 10, background: "#000", maxHeight: 320 }} />
+      ) : yid ? (
+        <iframe src={`https://www.youtube-nocookie.com/embed/${yid}?start=${start}${st?.end_sec ? `&end=${end}` : ""}`} style={{ width: "100%", aspectRatio: "16/9", border: 0, borderRadius: 10 }} allow="encrypted-media; picture-in-picture" allowFullScreen title="מקור" />
+      ) : <div className="note">אין תצוגה זמינה</div>}
+      {st && <div style={{ marginTop: 6 }}>״{st.quote_text}״ <span className="small muted">— {st.speakers?.name ?? "לא מזוהה"}{st.speaker_uncertain && " (זיהוי לא ודאי)"}</span></div>}
+      <div className="small muted">{m?.sources?.name ?? m?.title}{m?.original_url && <> · <a href={m.original_url} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>קישור מקורי</a></>}</div>
+    </div>
+  );
+}
+
+function Outputs({ c }: { c: any }) {
+  const [fmt, setFmt] = useState<string>(c.outputs?.[0]?.format ?? "");
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    (async () => {
+      const ids = (c.outputs ?? []).map((o: any) => o.media_id);
+      if (!ids.length) return;
+      const { data } = await sb().from("media_items").select("id, storage_path").in("id", ids);
+      const out: Record<string, string> = {};
+      for (const o of c.outputs) {
+        const p = data?.find((d) => d.id === o.media_id)?.storage_path;
+        if (p) { const { data: s } = await sb().storage.from("media").createSignedUrl(p, 3600); if (s) out[o.format] = s.signedUrl; }
+      }
+      setUrls(out);
+    })();
+  }, [c.outputs]);
+  if (c.render_status === "not_allowed") return <div className="note">ניתוח בלבד: לפחות אחד מהסרטונים אינו מורשה לעריכה, ולכן לא נוצר סרטון ערוך. אפשר לפרסם כטקסט עם קישורים למקור.</div>;
+  if (c.render_status !== "done") return <div className="note">סרטון ערוך: <Status s={c.render_status} /></div>;
+  return (
+    <div style={{ flex: 1, minWidth: 260 }}>
+      <div className="tabs" style={{ marginBottom: 6 }}>
+        {(c.outputs ?? []).map((o: any) => <button key={o.format} className={`tab ${fmt === o.format ? "on" : ""}`} onClick={() => setFmt(o.format)}>{o.format === "vertical" ? "אנכי" : "מסך מפוצל"}</button>)}
+      </div>
+      {urls[fmt] ? <video key={fmt} src={urls[fmt]} controls preload="metadata" style={{ width: "100%", borderRadius: 10, background: "#000", maxHeight: fmt === "vertical" ? 520 : 320 }} /> : <div className="note">טוען…</div>}
+      {urls[fmt] && <a className="btn ghost sm" style={{ marginTop: 6 }} href={urls[fmt]} download>הורדה</a>}
+    </div>
+  );
+}
 
 export default function Approvals() {
   const me = useMe();
-  const items = useRows<any>("content_items", (q) => q.in("status", ["pending_review", "approved", "published"]).order("created_at", { ascending: true }).limit(100));
-  const srcs = useRows<any>("content_sources", (q) => q.select("*, media_items(title, original_url, published_at, rights)"));
+  const items = useRows<any>("content_items", (q) => q.select("*, comparisons(relation, confidence, explanation, context_check)").in("status", ["pending_review", "approved", "published"]).order("created_at", { ascending: true }).limit(100));
+  const srcs = useRows<any>("content_sources", (q) => q.select(SRC_SELECT));
   const [note, setNote] = useState<Record<string, string>>({});
+  const [open, setOpen] = useState<string | null>(null);
+
+  useEffect(() => {
+    const ch = sb().channel("approvals").on("postgres_changes", { event: "*", schema: "public", table: "content_items" }, () => { items.reload(); srcs.reload(); }).subscribe();
+    return () => { sb().removeChannel(ch); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function act(c: any, status: "approved" | "rejected" | "retracted") {
     const { data: u } = await sb().auth.getUser();
@@ -30,29 +90,36 @@ export default function Approvals() {
       {!canReview(me.role) && <div className="note">רק "מאשר תוכן" או מנהל יכולים לאשר. אתה רואה את התור במצב צפייה.</div>}
       <div className="card">
         <h2>ממתינים לאישור ({pending.length})</h2>
-        {pending.length === 0 ? <Empty title="אין תכנים שממתינים" text="תכנים שנשלחים לאישור מחדר החדשות יופיעו כאן." /> : pending.map((c) => {
+        {pending.length === 0 ? <Empty title="אין תכנים שממתינים" text="תכנים שהמנוע או חדר החדשות מכינים יופיעו כאן." /> : pending.map((c) => {
           const s = srcs.rows.filter((x) => x.content_id === c.id);
+          const isOpen = open === c.id || pending.length === 1;
           return (
             <div key={c.id} className="card" style={{ boxShadow: "none", marginBottom: 12 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
-                <div><span className="badge">{SECTIONS[c.section]}</span> <span className={`badge ${c.sensitivity === "normal" ? "" : "warn"}`}>{c.sensitivity === "political" ? "פוליטי" : c.sensitivity === "sensitive" ? "רגיש" : "רגיל"}</span>{c.is_sponsored && <span className="badge red">ממומן</span>}</div>
+                <div className="row" style={{ gap: 6 }}>
+                  <span className="badge">{SECTIONS[c.section]}</span>
+                  {c.comparisons && <Relation r={c.comparisons.relation} />}
+                  {c.comparisons && <span className="badge">ודאות {Math.round(c.comparisons.confidence * 100)}%</span>}
+                  {c.is_sponsored && <span className="badge red">ממומן</span>}
+                  {!c.created_by && <span className="badge">נוצר אוטומטית</span>}
+                </div>
                 <span className="small muted">{fmtDate(c.created_at)}</span>
               </div>
               <h3 style={{ margin: "10px 0 4px" }}>{c.title}</h3>
               {c.body && <p style={{ whiteSpace: "pre-wrap", margin: "0 0 10px" }}>{c.body}</p>}
-              <div className="note" style={{ marginBottom: 10 }}>
-                <strong>מקורות לבדיקה:</strong>
-                {s.length === 0 ? <div style={{ color: "var(--red)" }}>אין מקור מצורף – אין לאשר.</div> : s.map((x) => (
-                  <div key={x.id}>
-                    {x.media_items && <>🎬 {x.media_items.title} · תאריך מקור: {fmtDate(x.media_items.published_at)} · זכויות: {x.media_items.rights}</>}
-                    {x.url && <> · <a className="ltr" href={x.url} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>{x.url}</a></>}
-                  </div>
-                ))}
-              </div>
+              {s.length === 0 ? <div className="err">אין מקור מצורף – אין לאשר.</div> : !isOpen ? (
+                <button className="btn ghost sm" onClick={() => setOpen(c.id)}>הצג מקור לצד הסרטון הערוך</button>
+              ) : (
+                <div className="row" style={{ alignItems: "flex-start", gap: 16, marginBottom: 10 }}>
+                  <div className="row" style={{ flex: 2, alignItems: "flex-start", gap: 12, minWidth: 280 }}>{s.map((x) => <SourcePlayer key={x.id} s={x} />)}</div>
+                  {c.comparison_id && <Outputs c={c} />}
+                </div>
+              )}
               {canReview(me.role) && (
                 <div className="row">
-                  <button className="btn" disabled={s.length === 0} onClick={() => act(c, "approved")}>אשר</button>
+                  <button className="btn" disabled={s.length === 0 || ["queued", "rendering"].includes(c.render_status)} onClick={() => act(c, "approved")}>אשר</button>
                   <button className="btn ghost" onClick={() => act(c, "rejected")}>דחה</button>
+                  {["queued", "rendering"].includes(c.render_status) && <span className="small muted">ממתין לסיום עריכת הווידאו</span>}
                 </div>
               )}
             </div>

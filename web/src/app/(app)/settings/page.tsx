@@ -4,7 +4,7 @@ import { sb, logActivity } from "@/lib/supabase";
 import { Status, fmtDate, useRows } from "@/components/ui";
 import { useMe } from "@/components/Shell";
 
-const WORKER_TESTED = ["ffmpeg"];
+const WORKER_TESTED = ["ffmpeg", "webpush", "knesset"];
 const NOT_BUILT = ["r2", "push", "whatsapp"];
 
 export default function Settings() {
@@ -13,9 +13,11 @@ export default function Settings() {
   const integ = useRows<any>("integrations", (q) => q.order("key"));
   const [busy, setBusy] = useState<string | null>(null);
   const [hours, setHours] = useState<any>(null);
+  const [engine, setEngine] = useState<any>(null);
 
   useEffect(() => {
     sb().from("settings").select("value").eq("key", "activity_hours").single().then(({ data }) => setHours(data?.value ?? null));
+    sb().from("settings").select("value").eq("key", "engine").single().then(({ data }) => setEngine(data?.value ?? null));
   }, []);
 
   async function test(key: string) {
@@ -54,17 +56,31 @@ export default function Settings() {
         </table></div>
       </div>
 
+      {engine && (
+        <div className="card">
+          <h2>מנוע אוטומטי</h2>
+          <div className="row">
+            <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={engine.enabled} onChange={(e) => setEngine({ ...engine, enabled: e.target.checked })} /> מנוע פעיל (סריקה וניתוח ברקע)</label>
+            <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={engine.triage} onChange={(e) => setEngine({ ...engine, triage: e.target.checked })} /> סינון רלוונטיות זול לפני ניתוח</label>
+            <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={engine.auto_render} onChange={(e) => setEngine({ ...engine, auto_render: e.target.checked })} /> עריכת וידאו אוטומטית (כשמותר)</label>
+            <div className="field"><label>סף ודאות להשוואה (0–1)</label><input className="input" style={{ width: 110 }} type="number" step="0.05" min="0.5" max="1" disabled={!isAdmin} value={engine.min_confidence} onChange={(e) => setEngine({ ...engine, min_confidence: Number(e.target.value) })} /></div>
+          </div>
+          {isAdmin && <button className="btn" onClick={async () => { const { error } = await sb().from("settings").update({ value: engine, updated_at: new Date().toISOString() }).eq("key", "engine"); if (error) alert(error.message); else { logActivity("settings_changed", "settings", "engine", { title: "הגדרות מנוע" }); alert("נשמר"); } }}>שמור</button>}
+          <p className="small muted" style={{ marginBottom: 0 }}>תקרות התקציב נמצאות ב"מרכז עלויות AI". כל השוואה שהמנוע מוצא נכנסת למרכז האישורים, ושום דבר לא מתפרסם בלי אישור אנושי.</p>
+        </div>
+      )}
+
       {hours && (
         <div className="card">
           <h2>שעות פעילות, שבת וחג</h2>
           <div className="row">
             <div className="field"><label>מצב</label><select className="input" disabled={!isAdmin} value={hours.mode} onChange={(e) => setHours({ ...hours, mode: e.target.value })}><option value="24/6">24/6 – עצירה בשבת ובחג</option><option value="24/7">24/7</option></select></div>
-            <div className="field"><label>עיר לזמני שבת</label><select className="input" disabled={!isAdmin} value={hours.city} onChange={(e) => setHours({ ...hours, city: e.target.value })}>{["Jerusalem", "Tel Aviv", "Haifa", "Beer Sheva", "Bnei Brak"].map((c) => <option key={c}>{c}</option>)}</select></div>
+            <div className="field"><label>עיר לזמני שבת</label><select className="input" disabled={!isAdmin} value={hours.city} onChange={(e) => setHours({ ...hours, city: e.target.value })}>{[["Jerusalem", "ירושלים"], ["Tel Aviv", "תל אביב"], ["Haifa", "חיפה"], ["Beer Sheva", "באר שבע"]].map(([c, h]) => <option key={c} value={c}>{h}</option>)}</select></div>
             <div className="field"><label>עצירה לפני הדלקת נרות (דקות)</label><input className="input" type="number" disabled={!isAdmin} value={hours.candle_minutes_before} onChange={(e) => setHours({ ...hours, candle_minutes_before: Number(e.target.value) })} /></div>
             <div className="field"><label>חידוש אחרי צאת שבת (דקות)</label><input className="input" type="number" disabled={!isAdmin} value={hours.havdalah_minutes_after} onChange={(e) => setHours({ ...hours, havdalah_minutes_after: Number(e.target.value) })} /></div>
           </div>
           {isAdmin && <button className="btn" onClick={saveHours}>שמור</button>}
-          <p className="small muted" style={{ marginBottom: 0 }}>ההגדרות נשמרות עכשיו, והן יאכפו בתור ההפצה כשהוא ייבנה.</p>
+          <p className="small muted" style={{ marginBottom: 0 }}>במצב 24/6 כל המנוע (סריקה, ניתוח ועריכה) נעצר מהדלקת נרות ועד צאת שבת או חג, וממשיך אוטומטית אחר כך.</p>
         </div>
       )}
     </div>

@@ -9,12 +9,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@hebcal/core": "^6.17.1",
     "@supabase/supabase-js": "^2.120.0",
     "bullmq": "^6.7.14",
-    "ioredis": "^6.1.1"
+    "ioredis": "^6.1.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/web-push": "^3.6.4",
     "typescript": "^5.7.0"
   }
 }

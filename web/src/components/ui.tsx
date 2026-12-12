@@ -25,6 +25,7 @@ const P: Record<string, string> = {
   money: "M3 6h18v12H3zM12 9a3 3 0 100 6 3 3 0 000-6zM6 9v.01M18 15v.01",
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
   pulse: "M3 12h4l3-7 4 14 3-7h4",
+  gauge: "M12 14l4-4M3.5 17a9 9 0 1117 0M12 14a1 1 0 100 .01",
   gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM19 12l2-1-1-3-2 .5-1.5-1.5.5-2-3-1-1 2h-2l-1-2-3 1 .5 2L6 7.5 4 7 3 10l2 1v2l-2 1 1 3 2-.5 1.5 1.5-.5 2 3 1 1-2h2l1 2 3-1-.5-2 1.5-1.5 2 .5 1-3-2-1z",
   menu: "M4 6h16M4 12h16M4 18h16",
   upload: "M12 16V4M7 9l5-5 5 5M4 20h16",
@@ -86,10 +87,12 @@ const STATUS_HE: Record<string, [string, string]> = {
   sending: ["נשלח כעת", "warn"], sent: ["נשלח", "ok"],
   not_configured: ["לא מוגדר", ""], configured: ["מוגדר – לא נבדק", "warn"], tested_ok: ["נבדק ופעיל", "ok"],
   new: ["חדש", "warn"], reviewing: ["בבדיקה", "warn"], accepted: ["התקבל", "ok"],
+  none: ["לא נותח", ""], triage: ["סינון", "warn"], transcribing: ["מתמלל", "warn"], extracting: ["מחלץ ציטוטים", "warn"], comparing: ["משווה", "warn"],
+  skipped: ["לא רלוונטי", ""], budget_wait: ["ממתין לתקציב", "warn"], not_allowed: ["ניתוח בלבד", ""], rendering: ["עורך וידאו", "warn"],
 };
 export function Status({ s }: { s: string }) {
   const [label, cls] = STATUS_HE[s] ?? [s, ""];
-  return <span className={`badge ${cls}`}><span className={`dot ${s === "running" || s === "processing" ? "live" : ""}`} />{label}</span>;
+  return <span className={`badge ${cls}`}><span className={`dot ${["running", "processing", "triage", "transcribing", "extracting", "comparing", "rendering"].includes(s) ? "live" : ""}`} />{label}</span>;
 }
 
 export const SECTIONS: Record<string, string> = {
@@ -97,3 +100,14 @@ export const SECTIONS: Record<string, string> = {
   edition_vs_edition: "מהדורה מול מהדורה", true_or_fake: "אמת או פייק", field_footage: "תיעודים מהשטח",
   breaking: "חדשות מתפרצות", daily_summary: "סיכום חדשות יומי", archive: "ארכיון היסטורי",
 };
+
+export const RELATIONS: Record<string, [string, string]> = {
+  consistent: ["עקביות בעמדה", ""], position_change: ["שינוי עמדה", "warn"], contradiction: ["סתירה", "red"],
+  promise_fulfilled: ["הבטחה שקוימה", "ok"], promise_unfulfilled: ["הבטחה שלא קוימה", "red"], promise_in_progress: ["הבטחה בתהליך", "warn"],
+  public_work: ["עשייה ציבורית", "ok"], insufficient_context: ["אין מספיק הקשר", ""], unrelated: ["לא קשור", ""],
+  vote_matches: ["תואם הצבעה", "ok"], vote_contradicts: ["סותר הצבעה", "red"],
+};
+export function Relation({ r }: { r: string }) {
+  const [label, cls] = RELATIONS[r] ?? [r, ""];
+  return <span className={`badge ${cls}`}>{label}</span>;
+}

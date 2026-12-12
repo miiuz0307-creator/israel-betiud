@@ -1,172 +1,145 @@
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
-import { Worker, Job } from "bullmq";
+import { Worker, Queue, Job, DelayedError } from "bullmq";
 import { Redis as IORedis } from "ioredis";
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { createServer } from "node:http";
-import { ffmpegVersion, probe, thumbnail } from "./ffmpeg.js";
+import { ffmpegVersion } from "./ffmpeg.js";
+import { sb, login, workerId, setting, saveSetting, log, setIntegration } from "./sb.js";
+import { processIngest } from "./ingest.js";
+import { analyzeMedia } from "./analyze.js";
+import { renderContent } from "./render.js";
+import { scanYouTube, scanRss, knessetSync } from "./collect.js";
+import { budgetCheck, BudgetError, MissingKeyError, spend } from "./ai.js";
+import { restNow } from "./shabbat.js";
+import { notify, initPush } from "./notify.js";
 
-const env = (k: string) => {
-  const v = process.env[k];
-  if (!v) { console.error(`missing env ${k}`); process.exit(1); }
-  return v;
-};
-const SUPABASE_URL = env("SUPABASE_URL");
-const SUPABASE_ANON_KEY = env("SUPABASE_ANON_KEY");
-const WORKER_EMAIL = env("WORKER_EMAIL");
-const WORKER_PASSWORD = env("WORKER_PASSWORD");
-const REDIS_URL = env("REDIS_URL");
-const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 50 * 1024 * 1024);
+const REDIS_URL = process.env.REDIS_URL!;
+const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null, family: 0 });
+const mediaQ = new Queue("media", { connection });
+const renderQ = new Queue("render", { connection });
+const engineQ = new Queue("engine", { connection });
 
-const sb: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: { persistSession: false, autoRefreshToken: true },
-});
-let workerId = "";
+const opts = { attempts: 3, backoff: { type: "exponential" as const, delay: 30_000 }, removeOnComplete: 1000, removeOnFail: 2000 };
+export const enqueueAnalyze = async (mediaId: string, priority = 5) => { await mediaQ.add("analyze", { mediaId }, { ...opts, jobId: `analyze-${mediaId}`, priority }); };
+const enqueueIngest = async (mediaId: string) => { await mediaQ.add("ingest", { mediaId }, { ...opts, jobId: `ingest-${mediaId}`, priority: 2 }); };
+const enqueueRender = async (contentId: string) => { await renderQ.add("render", { contentId }, { ...opts, attempts: 2, jobId: `render-${contentId}` }); };
 
-async function login() {
-  const { data, error } = await sb.auth.signInWithPassword({ email: WORKER_EMAIL, password: WORKER_PASSWORD });
-  if (!error && data.user) { workerId = data.user.id; return; }
-  // first boot: create the service account. An admin must then grant it the "worker" role.
-  const up = await sb.auth.signUp({ email: WORKER_EMAIL, password: WORKER_PASSWORD, options: { data: { full_name: "שרת עיבוד" } } });
-  throw new Error(`worker login failed (${error?.message}). signup: ${up.error?.message ?? "created – needs confirmation + worker role"}`);
-}
-
-async function log(action: string, entityId: string | null, details: Record<string, unknown>) {
-  await sb.from("activity_log").insert({ actor_id: workerId, action, entity: "media_items", entity_id: entityId, details });
-}
-
-async function setJob(id: string, patch: Record<string, unknown>) {
-  await sb.from("video_jobs").update(patch).eq("id", id);
-}
-
-async function sha256(file: string) {
-  const h = createHash("sha256");
-  await pipeline(createReadStream(file), h);
-  return h.digest("hex");
-}
-
-async function download(url: string, dest: string) {
-  const r = await fetch(url, { redirect: "follow" });
-  if (!r.ok || !r.body) throw new Error(`הורדה נכשלה: HTTP ${r.status}`);
-  const len = Number(r.headers.get("content-length") ?? 0);
-  if (len > MAX_BYTES) throw new Error(`הקובץ גדול מדי (${Math.round(len / 1048576)}MB)`);
-  const ct = r.headers.get("content-type") ?? "";
-  if (ct && !/^(video|audio)\/|application\/octet-stream|binary/.test(ct)) throw new Error(`הקישור אינו קובץ וידאו ישיר (${ct})`);
-  await pipeline(Readable.fromWeb(r.body as any), createWriteStream(dest));
-  return ct;
-}
-
-async function processIngest(job: Job) {
-  const { jobId, mediaId } = job.data as { jobId: string; mediaId: string };
-  const dir = await mkdtemp(join(tmpdir(), "ib-"));
-  try {
-    await setJob(jobId, { status: "running", started_at: new Date().toISOString(), progress: 5, attempts: job.attemptsMade + 1, error: null });
-    const { data: m, error } = await sb.from("media_items").select("*").eq("id", mediaId).single();
-    if (error || !m) throw new Error("פריט המדיה לא נמצא");
-    await sb.from("media_items").update({ status: "processing", error: null }).eq("id", mediaId);
-
-    const src = join(dir, "src");
-    let storagePath: string = m.storage_path;
-    let mime: string | null = m.mime;
-    if (storagePath) {
-      const { data: signed, error: sErr } = await sb.storage.from("media").createSignedUrl(storagePath, 600);
-      if (sErr || !signed) throw new Error("לא ניתן לגשת לקובץ באחסון: " + sErr?.message);
-      await download(signed.signedUrl, src);
-    } else if (m.original_url) {
-      mime = await download(m.original_url, src);
-    } else {
-      throw new Error("אין קובץ ואין קישור");
+/** On budget / missing key: park the job (delay) instead of failing it. */
+async function park(job: Job, token: string | undefined, e: unknown) {
+  if (e instanceof BudgetError) {
+    const s = await setting<any>("engine_state", 0);
+    if (s?.paused_reason !== e.message) {
+      await saveSetting("engine_state", { ...s, paused_reason: e.message, at: new Date().toISOString() });
+      await log("budget_reached", "settings", "ai_budget", { title: e.message });
+      await notify("המנוע נעצר: תקרת תקציב AI", e.message, "/costs", ["admin"]);
     }
-    await setJob(jobId, { progress: 30 });
+    await job.moveToDelayed(Date.now() + 3 * 3600_000, token);
+    throw new DelayedError();
+  }
+  if (e instanceof MissingKeyError) {
+    await job.moveToDelayed(Date.now() + 30 * 60_000, token);
+    throw new DelayedError();
+  }
+  throw e;
+}
 
-    const size = (await stat(src)).size;
-    const hash = await sha256(src);
-    const { data: dup } = await sb.from("media_items").select("id,title").eq("sha256", hash).neq("id", mediaId).maybeSingle();
-    if (dup) {
-      await sb.from("media_items").update({ status: "failed", error: `כפילות – הקובץ כבר קיים בארכיון: "${dup.title}"`, size_bytes: size }).eq("id", mediaId);
-      await setJob(jobId, { status: "done", progress: 100, finished_at: new Date().toISOString(), result: { duplicate_of: dup.id } });
-      await log("media_duplicate", mediaId, { title: m.title, duplicate_of: dup.title });
-      return;
+async function tick() {
+  const engine = await setting<any>("engine", 0);
+  if (!engine?.enabled) return;
+  try { await budgetCheck(0); } catch (e) { if (e instanceof BudgetError) return; throw e; }
+  const st = await setting<any>("engine_state", 0);
+  if (st?.paused_reason) { await saveSetting("engine_state", { ...st, paused_reason: null }); await log("engine_resumed", "settings", "engine_state", { title: "התקציב התפנה – המנוע חזר לפעול" }); }
+
+  const { data: sources } = await sb.from("sources").select("*").eq("active", true).eq("is_authorized", true).in("type", ["youtube", "rss"]);
+  for (const s of sources ?? []) {
+    const due = !s.last_scanned_at || Date.now() - new Date(s.last_scanned_at).getTime() > (s.scan_every_min ?? 30) * 60_000;
+    if (!due) continue;
+    try {
+      const n = s.type === "youtube" ? await scanYouTube(s, enqueueAnalyze) : await scanRss(s, enqueueAnalyze, enqueueIngest);
+      await sb.from("sources").update({ last_scanned_at: new Date().toISOString(), last_error: null }).eq("id", s.id);
+      if (n) await log("source_scanned", "sources", s.id, { title: `${s.name}: ${n} סרטונים חדשים` });
+    } catch (e) {
+      await sb.from("sources").update({ last_scanned_at: new Date().toISOString(), last_error: (e as Error).message.slice(0, 300) }).eq("id", s.id);
+      if (e instanceof MissingKeyError) break;
     }
-    await setJob(jobId, { progress: 45 });
-
-    const p = await probe(src);
-    if (!p.width || !p.height) throw new Error("לא נמצא ערוץ וידאו תקין בקובץ");
-    await setJob(jobId, { progress: 65 });
-
-    if (!storagePath) {
-      storagePath = `uploads/${mediaId}/original.mp4`;
-      const up = await sb.storage.from("media").upload(storagePath, await readFile(src), { contentType: mime || "video/mp4", upsert: true });
-      if (up.error) throw new Error("שמירה באחסון נכשלה: " + up.error.message);
-    }
-    await setJob(jobId, { progress: 80 });
-
-    const thumbFile = join(dir, "thumb.jpg");
-    await thumbnail(src, thumbFile, Math.min(3, (p.duration ?? 2) / 2));
-    const thumbPath = `thumbs/${mediaId}.jpg`;
-    const tu = await sb.storage.from("media").upload(thumbPath, await readFile(thumbFile), { contentType: "image/jpeg", upsert: true });
-    if (tu.error) throw new Error("שמירת תמונה ממוזערת נכשלה: " + tu.error.message);
-
-    const { error: uErr } = await sb.from("media_items").update({
-      status: "ready", storage_path: storagePath, thumbnail_path: thumbPath, sha256: hash, size_bytes: size,
-      duration_sec: p.duration, width: p.width, height: p.height, mime: mime || m.mime,
-      metadata: { ...(m.metadata ?? {}), probe: p }, updated_at: new Date().toISOString(),
-    }).eq("id", mediaId);
-    if (uErr) throw new Error(uErr.message);
-
-    await setJob(jobId, { status: "done", progress: 100, finished_at: new Date().toISOString(), result: { duration: p.duration, width: p.width, height: p.height } });
-    await log("media_processed", mediaId, { title: m.title, duration: p.duration, resolution: `${p.width}x${p.height}` });
-  } catch (e) {
-    const msg = (e as Error).message;
-    const final = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
-    await setJob(jobId, { status: final ? "failed" : "queued", error: msg, finished_at: final ? new Date().toISOString() : null });
-    if (final) {
-      await sb.from("media_items").update({ status: "failed", error: msg }).eq("id", mediaId);
-      await log("media_failed", mediaId, { error: msg });
-    }
-    throw e;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+  }
+  const { data: waiting } = await sb.from("media_items").select("id").eq("analysis_status", "budget_wait").order("published_at", { ascending: false }).limit(10);
+  for (const w of waiting ?? []) {
+    await sb.from("media_items").update({ analysis_status: "queued" }).eq("id", w.id);
+    await mediaQ.remove(`analyze-${w.id}`).catch(() => {});
+    await enqueueAnalyze(w.id, 3);
   }
 }
 
 async function main() {
   await login();
-  const { data: prof } = await sb.from("profiles").select("role").eq("id", workerId).single();
-  if (prof?.role !== "worker") throw new Error(`service account role is "${prof?.role}" – must be "worker"`);
-
   const ver = await ffmpegVersion();
-  await sb.from("integrations").update({ status: "tested_ok", last_tested_at: new Date().toISOString(), last_error: null }).eq("key", "ffmpeg");
-  console.log("ffmpeg ok:", ver);
-
-  const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null, family: 0 });
+  await setIntegration("ffmpeg", true);
   await connection.ping();
-  await sb.from("integrations").update({ status: "tested_ok", last_tested_at: new Date().toISOString(), last_error: null }).eq("key", "redis");
+  await setIntegration("redis", true);
+  await initPush();
 
-  const w = new Worker("media", async (job) => {
-    if (job.name === "ingest") return processIngest(job);
-    throw new Error(`unknown job ${job.name}`);
+  const media = new Worker("media", async (job, token) => {
+    try {
+      if (job.name === "ingest") return await processIngest(job, (id) => enqueueAnalyze(id, 2));
+      if (job.name === "analyze") return await analyzeMedia(job.data.mediaId, enqueueRender);
+      if (job.name === "push_test") return await notify("ההתראות פעילות ✅", "מכשיר זה יקבל התראה בכל פעם שסרטון מוכן לאישור.", "/", [], job.data.userId);
+      throw new Error(`unknown job ${job.name}`);
+    } catch (e) { return park(job, token, e); }
   }, { connection, concurrency: Number(process.env.CONCURRENCY ?? 2) });
-  w.on("failed", (j, e) => console.error("job failed", j?.id, e.message));
-  w.on("completed", (j) => console.log("job done", j.id));
+
+  const render = new Worker("render", async (job) => renderContent(job.data.contentId), { connection, concurrency: 1 });
+
+  const engine = new Worker("engine", async (job) => {
+    if (job.name === "tick") return tick();
+    if (job.name === "knesset") return knessetSync().catch((e) => { if (!(e instanceof BudgetError)) throw e; });
+  }, { connection, concurrency: 1 });
+
+  for (const w of [media, render, engine]) w.on("failed", (j, e) => console.error(w.name, "failed", j?.id, e.message));
+  await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
+  await engineQ.upsertJobScheduler("knesset", { every: 6 * 3600_000 }, { name: "knesset" });
+
+  // Shabbat / Yom Tov: pause everything, resume after havdalah
+  let resting = false;
+  const checkRest = async () => {
+    try {
+      const r = await restNow();
+      if (r.rest && !resting) {
+        resting = true;
+        await Promise.all([media.pause(), render.pause(), engine.pause()]);
+        await log("engine_rest", "worker", null, { title: `שבת / חג – המערכת במנוחה עד ${r.until?.toLocaleString("he-IL", { timeZone: "Asia/Jerusalem" })}` });
+      } else if (!r.rest && resting) {
+        resting = false;
+        media.resume(); render.resume(); engine.resume();
+        await log("engine_resume", "worker", null, { title: "המערכת חזרה לפעול" });
+      }
+    } catch (e) { console.error("rest check", (e as Error).message); }
+  };
+  await checkRest();
+  setInterval(checkRest, 60_000);
+
+  // budget alert at threshold (once a day)
+  setInterval(async () => {
+    try {
+      const b = await setting<any>("ai_budget", 0); const s = await spend();
+      const pct = Math.max(s.today / b.daily_usd, s.month / b.monthly_usd) * 100;
+      const st = await setting<any>("engine_state", 0);
+      const mark = new Date().toISOString().slice(0, 10);
+      if (pct >= (b.alert_at_pct ?? 80) && st?.alert_day !== mark) {
+        await saveSetting("engine_state", { ...st, alert_day: mark });
+        await notify("התראת תקציב AI", `נוצלו ${Math.round(pct)}% מהתקרה (היום $${s.today.toFixed(2)}, החודש $${s.month.toFixed(2)})`, "/costs", ["admin"]);
+      }
+    } catch { /* ignore */ }
+  }, 10 * 60_000);
 
   await sb.from("activity_log").insert({ actor_id: workerId, action: "worker_started", entity: "worker", details: { title: ver } });
-  console.log("worker ready");
+  console.log("worker ready:", ver);
 
-  const port = Number(process.env.PORT ?? 8080);
-  createServer((_, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, running: w.isRunning() })); }).listen(port);
-
-  const stop = async () => { await w.close(); process.exit(0); };
+  createServer((_, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, resting })); }).listen(Number(process.env.PORT ?? 8080));
+  const stop = async () => { await Promise.all([media.close(), render.close(), engine.close()]); process.exit(0); };
   process.on("SIGTERM", stop); process.on("SIGINT", stop);
 }
 
 main().catch(async (e) => {
   console.error("fatal:", e.message);
-  try { await sb.from("integrations").update({ status: "failed", last_error: e.message, last_tested_at: new Date().toISOString() }).eq("key", "ffmpeg"); } catch {}
+  try { await setIntegration("ffmpeg", false, e.message); } catch { /* ignore */ }
   process.exit(1);
 });

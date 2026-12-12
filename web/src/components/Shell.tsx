@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useState } from "react";
 import { sb } from "@/lib/supabase";
 import { Icon, Logo } from "./ui";
+import PushButton from "./Push";
 
 export type Me = { id: string; email: string; full_name: string; role: string };
 const MeCtx = createContext<Me | null>(null);
@@ -20,7 +21,8 @@ export const NAV: { href: string; label: string; icon: string; sub: string }[] =
   { href: "/sources", label: "ניהול מקורות", icon: "link", sub: "מקורות מורשים לאיסוף" },
   { href: "/groups", label: "ניהול קבוצות", icon: "users", sub: "קבוצות הפצה בוואטסאפ ובטלגרם" },
   { href: "/ads", label: "ניהול פרסומות", icon: "megaphone", sub: "מפרסמים, מחירון וקמפיינים" },
-  { href: "/finance", label: "הכנסות והוצאות", icon: "money", sub: "רישום כספי ועלויות AI" },
+  { href: "/finance", label: "הכנסות והוצאות", icon: "money", sub: "רישום כספי" },
+  { href: "/costs", label: "מרכז עלויות AI", icon: "gauge", sub: "תקרות יומיות וחודשיות ומעקב הוצאות" },
   { href: "/staff", label: "עובדים והרשאות", icon: "shield", sub: "ניהול משתמשים ותפקידים" },
   { href: "/activity", label: "לוג פעילות", icon: "pulse", sub: "כל פעולה במערכת, בזמן אמת" },
   { href: "/settings", label: "הגדרות מערכת", icon: "gear", sub: "חיבורים, שעות פעילות ושבת" },
@@ -85,6 +87,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <div className="topbar">
             <button className="menu-btn" aria-label="תפריט" onClick={() => setOpen(true)}><Icon name="menu" /></button>
             <div><h1>{current.label}</h1><div className="sub">{current.sub}</div></div>
+            {(me?.role === "admin" || me?.role === "reviewer") && <PushButton />}
           </div>
           <div className="content" key={path}>{children}</div>
         </main>
