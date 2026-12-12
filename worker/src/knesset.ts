@@ -108,7 +108,7 @@ export async function protocolsRound(enqueue: (id: string, p: number) => Promise
 }
 
 const ROLE_RE = /^(?:היו"ר|היו״ר|יו"ר הוועדה|יו״ר הוועדה|יו"ר|יו״ר|השר|השרה|סגן השר|סגנית השר|סגן יו"ר הכנסת|ח"כ|ח״כ|חבר הכנסת|חברת הכנסת|ראש הממשלה|מ"מ היו"ר)\s+/;
-const NOT_SPEAKER = /^(סדר היום|נכחו|חברי הוועדה|חברי הכנסת|מוזמנים|ייעוץ משפטי|מנהל[ת]? הוועדה|רישום פרלמנטרי|רשמ[הת] פרלמנטרי|קצרנ|הישיבה נפתחה|הישיבה ננעלה|נושא|הצבעה|בעד|נגד|נמנעים|תוצאות|מסקנות|החלטה|פרוטוקול)/;
+const NOT_SPEAKER = /^(סדר[- ]היום|נכחו|חברי הוועדה|חברי הכנסת|מוזמנים|ייעוץ משפטי|מנהל[ת]? הוועדה|רישום פרלמנטרי|רשמ[הת] פרלמנטרי|קצרנ|הישיבה נפתחה|הישיבה ננעלה|נושא|הצבעה|בעד|נגד|נמנעים|תוצאות|מסקנות|החלטה|פרוטוקול)/;
 
 export function cleanSpeaker(raw: string) {
   let s = raw.replace(/<<[^>]*>>/g, "").replace(/\s+/g, " ").trim().replace(/:$/, "").trim();
@@ -120,7 +120,10 @@ export function cleanSpeaker(raw: string) {
 
 /** Turn protocol text into speaker-labelled segments. Speaker labels come from the protocol itself, not from a model. */
 export function parseProtocol(text: string): Segment[] {
-  const lines = text.replace(/\r/g, "").split("\n").map((l) => l.trim());
+  // the speeches start after the attendance lists; skip the header block when its end can be found
+  const body = text.replace(/\r/g, "");
+  const startIdx = body.search(/\n\s*(?:<<\s*יור\s*>>|היו"ר|היו״ר)[^\n]{0,80}:\s*(?:<<\s*יור\s*>>)?\s*\n/);
+  const lines = (startIdx > 0 ? body.slice(startIdx) : body).split("\n").map((l) => l.trim());
   const segs: Segment[] = [];
   let speaker: string | null = null, buf: string[] = [];
   const flush = () => {

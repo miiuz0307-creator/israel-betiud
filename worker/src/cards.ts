@@ -13,6 +13,13 @@ const esc = (s: string) => s.replace(/[{}]/g, "").replace(/\\/g, "/").replace(/\
 const t = (s: number) => `0:${String(Math.floor(s / 60)).padStart(2, "0")}:${(s % 60).toFixed(2).padStart(5, "0")}`;
 const SUBSTANTIVE = /הצעת חוק|אי-?\s?אמון/;
 
+/** One uniform rule for every faction: drop "led by …" suffixes and use common short names for very long official names. */
+export function shortFaction(n: string) {
+  let s = n.replace(/\s+/g, " ").trim().replace(/\s*[-–]?\s*בראשות.*$/, "").trim();
+  if (/^התאחדות הספרדים שומרי תורה/.test(s)) s = 'ש"ס';
+  return s;
+}
+
 type Tally = { for: number; against: number; abstain: number };
 type VoteFacts = { vote: any; totals: Tally; factions: { name: string; t: Tally }[] };
 
@@ -24,7 +31,7 @@ export async function voteFacts(vote: any): Promise<VoteFacts | null> {
     const k = r.result.includes("בעד") ? "for" : r.result.includes("נגד") ? "against" : r.result.includes("נמנע") ? "abstain" : null;
     if (!k) continue;
     totals[k]++;
-    const f = (await factionAt(r.mk, vote.vote_date)) ?? "ללא שיוך סיעתי";
+    const f = shortFaction((await factionAt(r.mk, vote.vote_date)) ?? "ללא שיוך סיעתי");
     const x = byF.get(f) ?? { for: 0, against: 0, abstain: 0 };
     x[k]++; byF.set(f, x);
   }
