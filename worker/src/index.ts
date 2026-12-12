@@ -95,7 +95,8 @@ async function main() {
 
   for (const w of [media, render, engine]) w.on("failed", (j, e) => console.error(w.name, "failed", j?.id, e.message));
   await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
-  await engineQ.upsertJobScheduler("knesset", { every: 6 * 3600_000 }, { name: "knesset" });
+  await engineQ.upsertJobScheduler("knesset", { every: 3600_000 }, { name: "knesset" });
+  await engineQ.add("knesset", {}, { jobId: `knesset-boot-${Date.now()}`, removeOnComplete: true, removeOnFail: 20 });
 
   // Shabbat / Yom Tov: pause everything, resume after havdalah
   let resting = false;
