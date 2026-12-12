@@ -60,7 +60,7 @@ async function resolveChannel(src: any): Promise<string> {
 }
 
 /** Insert videos; returns ids of newly created media rows. */
-async function insertVideos(src: any, items: { id: string; published_at?: string }[], priority: number, enqueue: (mediaId: string, prio: number) => Promise<void>) {
+export async function insertVideos(src: any, items: { id: string; published_at?: string }[], priority: number, enqueue: (mediaId: string, prio: number) => Promise<void>) {
   if (!items.length) return 0;
   const meta = await youtubeMeta(items.map((i) => i.id));
   const rows = items.filter((i) => meta[i.id] && meta[i.id].live !== "upcoming" && meta[i.id].live !== "live").map((i) => {

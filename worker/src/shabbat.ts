@@ -36,3 +36,10 @@ export async function restNow(): Promise<{ rest: boolean; until?: Date }> {
   for (const [a, b] of await windows(h)) if (now >= a && now < b) return { rest: true, until: new Date(b) };
   return { rest: false };
 }
+
+/** Rest windows ([start,end] ms) around now, empty when running 24/7. */
+export async function restWindows(): Promise<[number, number][]> {
+  const h = await setting<Hours>("activity_hours", 60_000);
+  if (!h || h.mode === "24/7") return [];
+  return windows(h);
+}

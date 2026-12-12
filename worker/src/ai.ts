@@ -1,11 +1,15 @@
 import { readFile } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/** Which production line the current work belongs to (for cost-per-item reporting). */
+export const pipelineCtx = new AsyncLocalStorage<{ pipeline: "text" | "video" | "discovery" | "shared" }>();
 import { sb, setting, setIntegration } from "./sb.js";
 
 export class BudgetError extends Error {}
 export class MissingKeyError extends Error {}
 
 type Prices = Record<string, { in?: number; out?: number; per_min?: number }>;
-type Models = { claude_analysis: string; claude_fast: string; gemini_video: string; gemini_embedding: string; transcribe_timestamps: string };
+type Models = { claude_analysis: string; claude_fast: string; claude_extract: string; gemini_video: string; gemini_embedding: string; transcribe_timestamps: string };
 
 export const models = () => setting<Models>("ai_models", 60_000);
 const prices = () => setting<Prices>("ai_prices", 60_000);
@@ -22,12 +26,30 @@ export async function spend() {
   return { today: Number(row?.today_usd ?? 0), month: Number(row?.month_usd ?? 0) };
 }
 
-/** Throws BudgetError if spending `estimateUsd` more would cross the daily or monthly cap. */
-export async function budgetCheck(estimateUsd = 0) {
-  const b = await setting<{ daily_usd: number; monthly_usd: number }>("ai_budget", 15_000);
+type Budget = { monthly_ils: number; usd_ils: number; active_days_per_month: number; infra: { name: string; usd_month: number }[] };
+
+/** Caps derived from the total monthly budget in ₪: AI gets what is left after infrastructure, paced per active day. */
+export async function caps() {
+  const b = await setting<Budget>("budget", 15_000);
   const s = await spend();
-  if (s.today + estimateUsd > b.daily_usd) throw new BudgetError(`תקרה יומית: הוצאו $${s.today.toFixed(2)} מתוך $${b.daily_usd}`);
-  if (s.month + estimateUsd > b.monthly_usd) throw new BudgetError(`תקרה חודשית: הוצאו $${s.month.toFixed(2)} מתוך $${b.monthly_usd}`);
+  const totalUsd = b.monthly_ils / b.usd_ils;
+  const infraUsd = (b.infra ?? []).reduce((a, x) => a + Number(x.usd_month || 0), 0);
+  const aiMonthly = Math.max(0, totalUsd - infraUsd);
+  const il = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Jerusalem" }));
+  const daysInMonth = new Date(il.getFullYear(), il.getMonth() + 1, 0).getDate();
+  const remainingDays = daysInMonth - il.getDate() + 1;
+  const activeRemaining = Math.max(1, remainingDays * (b.active_days_per_month / daysInMonth));
+  const left = aiMonthly - (s.month - s.today);
+  const daily = Math.max(0, Math.min(left, Math.max(aiMonthly * 0.02, left / activeRemaining)));
+  return { totalUsd, infraUsd, aiMonthly, daily, spend: s, usdIls: b.usd_ils };
+}
+
+/** Throws BudgetError if spending `estimateUsd` more would cross today's paced cap or the monthly AI share. */
+export async function budgetCheck(estimateUsd = 0) {
+  const c = await caps();
+  const ils = (u: number) => `₪${(u * c.usdIls).toFixed(1)}`;
+  if (c.spend.today + estimateUsd > c.daily) throw new BudgetError(`תקרה יומית: הוצאו ${ils(c.spend.today)} מתוך ${ils(c.daily)} היום`);
+  if (c.spend.month + estimateUsd > c.aiMonthly) throw new BudgetError(`תקרה חודשית ל-AI: הוצאו ${ils(c.spend.month)} מתוך ${ils(c.aiMonthly)}`);
 }
 
 async function tokenCost(model: string, inTok: number, outTok: number) {
@@ -40,7 +62,8 @@ async function estimateTokens(model: string, inTok: number, outTok: number) {
 }
 
 async function record(provider: string, model: string, operation: string, inU: number, outU: number, cost: number | null, mediaId?: string | null) {
-  await sb.from("ai_usage").insert({ provider, model, operation, input_units: inU, output_units: outU, cost_usd: cost, media_id: mediaId ?? null });
+  const pipeline = pipelineCtx.getStore()?.pipeline ?? "shared";
+  await sb.from("ai_usage").insert({ provider, model, operation, input_units: inU, output_units: outU, cost_usd: cost, media_id: mediaId ?? null, pipeline });
 }
 
 function parseJSON<T>(text: string): T {
@@ -50,9 +73,9 @@ function parseJSON<T>(text: string): T {
 }
 
 // ---------------- Claude ----------------
-export async function claudeJSON<T>(o: { model?: string; fast?: boolean; system: string; prompt: string; maxTokens?: number; operation: string; mediaId?: string | null }): Promise<T> {
+export async function claudeJSON<T>(o: { model?: string; fast?: boolean; extract?: boolean; system: string; prompt: string; maxTokens?: number; operation: string; mediaId?: string | null }): Promise<T> {
   const m = await models();
-  const model = o.model ?? (o.fast ? m.claude_fast : m.claude_analysis);
+  const model = o.model ?? (o.fast ? m.claude_fast : o.extract ? (m.claude_extract ?? m.claude_fast) : m.claude_analysis);
   const maxTokens = o.maxTokens ?? 4000;
   await budgetCheck(await estimateTokens(model, Math.ceil((o.system.length + o.prompt.length) / 2.5), maxTokens));
   const r = await fetch("https://api.anthropic.com/v1/messages", {

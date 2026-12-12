@@ -14,10 +14,12 @@ export default function Settings() {
   const [busy, setBusy] = useState<string | null>(null);
   const [hours, setHours] = useState<any>(null);
   const [engine, setEngine] = useState<any>(null);
+  const [cfg, setCfg] = useState<Record<string, any>>({});
 
   useEffect(() => {
     sb().from("settings").select("value").eq("key", "activity_hours").single().then(({ data }) => setHours(data?.value ?? null));
     sb().from("settings").select("value").eq("key", "engine").single().then(({ data }) => setEngine(data?.value ?? null));
+    sb().from("settings").select("key, value").in("key", ["publishing", "knesset_protocols", "discovery", "data_cards"]).then(({ data }) => setCfg(Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))));
   }, []);
 
   async function test(key: string) {
@@ -67,6 +69,33 @@ export default function Settings() {
           </div>
           {isAdmin && <button className="btn" onClick={async () => { const { error } = await sb().from("settings").update({ value: engine, updated_at: new Date().toISOString() }).eq("key", "engine"); if (error) alert(error.message); else { logActivity("settings_changed", "settings", "engine", { title: "הגדרות מנוע" }); alert("נשמר"); } }}>שמור</button>}
           <p className="small muted" style={{ marginBottom: 0 }}>תקרות התקציב נמצאות ב"מרכז עלויות AI". כל השוואה שהמנוע מוצא נכנסת למרכז האישורים, ושום דבר לא מתפרסם בלי אישור אנושי.</p>
+        </div>
+      )}
+
+      {cfg.publishing && (
+        <div className="card">
+          <h2>קצב פרסום</h2>
+          <div className="row">
+            <div className="field"><label>תחילת יום</label><input className="input" type="time" disabled={!isAdmin} value={cfg.publishing.day_start} onChange={(e) => setCfg({ ...cfg, publishing: { ...cfg.publishing, day_start: e.target.value } })} /></div>
+            <div className="field"><label>סוף יום</label><input className="input" type="time" disabled={!isAdmin} value={cfg.publishing.day_end} onChange={(e) => setCfg({ ...cfg, publishing: { ...cfg.publishing, day_end: e.target.value } })} /></div>
+            {(["day", "night"] as const).map((k) => (["messages", "videos"] as const).map((f) => (
+              <div className="field" key={k + f}><label>{k === "day" ? "יום" : "לילה"} – {f === "messages" ? "הודעות" : "סרטונים"} לשעה</label>
+                <input className="input" style={{ width: 90 }} type="number" min="0" disabled={!isAdmin} value={cfg.publishing[k][f]} onChange={(e) => setCfg({ ...cfg, publishing: { ...cfg.publishing, [k]: { ...cfg.publishing[k], [f]: Number(e.target.value) } } })} /></div>
+            )))}
+          </div>
+          <h2 style={{ fontSize: 14 }}>מקורות חינמיים ואיתור היסטורי</h2>
+          <div className="row">
+            {cfg.knesset_protocols && <>
+              <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={cfg.knesset_protocols.enabled} onChange={(e) => setCfg({ ...cfg, knesset_protocols: { ...cfg.knesset_protocols, enabled: e.target.checked } })} /> פרוטוקולים של הכנסת (חינם)</label>
+              <div className="field"><label>פרוטוקולים היסטוריים מתאריך</label><input className="input" type="date" disabled={!isAdmin} value={cfg.knesset_protocols.since} onChange={(e) => setCfg({ ...cfg, knesset_protocols: { ...cfg.knesset_protocols, since: e.target.value, committee_cursor: null, plenum_cursor: null } })} /></div>
+            </>}
+            {cfg.data_cards && <div className="field"><label>כרטיסי הצבעות ביום</label><input className="input" style={{ width: 90 }} type="number" min="0" disabled={!isAdmin} value={cfg.data_cards.per_day} onChange={(e) => setCfg({ ...cfg, data_cards: { ...cfg.data_cards, per_day: Number(e.target.value) } })} /></div>}
+            {cfg.discovery && <div className="field"><label>חיפושי יוטיוב היסטוריים ביום (חינם עד 100)</label><input className="input" style={{ width: 90 }} type="number" min="0" max="90" disabled={!isAdmin} value={cfg.discovery.max_searches_per_day} onChange={(e) => setCfg({ ...cfg, discovery: { ...cfg.discovery, max_searches_per_day: Number(e.target.value) } })} /></div>}
+          </div>
+          {isAdmin && <button className="btn" onClick={async () => {
+            for (const k of Object.keys(cfg)) { const { error } = await sb().from("settings").update({ value: cfg[k], updated_at: new Date().toISOString() }).eq("key", k); if (error) return alert(error.message); }
+            logActivity("settings_changed", "settings", "publishing", { title: "קצב פרסום ומקורות" }); alert("נשמר");
+          }}>שמור</button>}
         </div>
       )}
 

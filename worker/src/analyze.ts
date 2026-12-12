@@ -2,7 +2,8 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sb, setting, log } from "./sb.js";
-import { claudeJSON, geminiVideoJSON, embed, vec, transcribeFile, BudgetError, MissingKeyError, Segment } from "./ai.js";
+import { claudeJSON, geminiVideoJSON, embed, vec, transcribeFile, BudgetError, MissingKeyError, Segment, pipelineCtx } from "./ai.js";
+import { protocolSegments } from "./knesset.js";
 import { youtubeId, youtubeMeta, knessetPersonId, mkVote } from "./collect.js";
 import { run } from "./ffmpeg.js";
 import { downloadMedia } from "./ingest.js";
@@ -42,7 +43,10 @@ async function getTranscript(m: any): Promise<Segment[]> {
 
   let segs: Segment[] = [];
   let engine = "";
-  if (m.storage_path) {
+  if (m.metadata?.knesset_doc) {
+    segs = await protocolSegments(m);
+    engine = "knesset-protocol";
+  } else if (m.storage_path) {
     // we hold the file → accurate timestamps (needed for captions and cutting)
     const dir = await mkdtemp(join(tmpdir(), "tr-"));
     try {
@@ -96,27 +100,41 @@ async function speakerId(name: string) {
 }
 
 async function extractStatements(m: any, segs: Segment[]) {
-  const lines = segs.map((s) => `[${s.id}] (${mmss(s.start)})${s.speaker ? ` ${s.speaker}:` : ""} ${s.text}`).join("\n").slice(0, 180_000);
-  const r = await claudeJSON<{ statements: Extracted[] }>({
-    operation: "extract_statements", mediaId: m.id, maxTokens: 8000,
-    system: `You build a strictly non-partisan archive of on-record statements by Israeli public figures. Apply identical criteria to every person and party. Never invent quotes, names, dates or facts. Output JSON only.`,
-    prompt: `Video: "${m.title}" | channel: ${m.metadata?.channel_title ?? m.source_name ?? "?"} | published: ${fmtDate(m.published_at)}
-Description: ${(m.description ?? "").slice(0, 800)}
-
-Transcript (segment id, time, optional on-screen speaker, text):
+  const official = !!m.metadata?.knesset_doc;
+  const lineOf = (s: Segment) => official ? `[${s.id}] ${s.speaker}: ${s.text}` : `[${s.id}] (${mmss(s.start)})${s.speaker ? ` ${s.speaker}:` : ""} ${s.text}`;
+  // chunk long inputs so every call stays in the cheap price tier
+  const chunks: string[] = [];
+  let cur = "";
+  for (const s of segs.filter((x) => !official || x.text.length >= 120)) {
+    const l = lineOf(s) + "\n";
+    if (cur.length + l.length > 90_000 && cur) { chunks.push(cur); cur = ""; }
+    cur += l;
+  }
+  if (cur) chunks.push(cur);
+  const all: Extracted[] = [];
+  for (const lines of chunks.slice(0, 8)) {
+    const r = await claudeJSON<{ statements: Extracted[] }>({
+      extract: true, operation: official ? "extract_protocol" : "extract_statements", mediaId: m.id, maxTokens: 6000,
+      system: `You build a strictly non-partisan archive of on-record statements by Israeli public figures. Apply identical criteria to every person and party. Never invent quotes, names, dates or facts. Output JSON only.`,
+      prompt: `${official ? "Official Knesset protocol" : "Video"}: "${m.title}" | ${official ? "session date" : "published"}: ${fmtDate(m.published_at)}
+${official ? "" : `Channel: ${m.metadata?.channel_title ?? m.source_name ?? "?"}\nDescription: ${(m.description ?? "").slice(0, 800)}\n`}
+${official ? "Protocol paragraphs (segment id, OFFICIAL speaker label from the protocol, text)" : "Transcript (segment id, time, optional on-screen speaker, text)"}:
 ${lines}
 
-Extract up to 25 meaningful on-record statements by identifiable public figures: positions, promises/commitments, factual claims, reports of actions or achievements (public work), and references to votes. Include positive/constructive statements, not only controversial ones.
+Extract up to 20 meaningful on-record statements: positions, promises/commitments, factual claims, reports of actions or achievements (public work), and references to votes. Include positive/constructive statements, not only controversial ones. Skip procedural remarks (agenda, thanks, time-keeping).
 Rules:
-- "quote" MUST be copied verbatim from the transcript text (Hebrew), contiguous, 8–60 words. No paraphrase inside "quote".
-- "speaker": full name only if the transcript, on-screen label, title or description makes it clear; otherwise null. Do not guess from voice or topic.
-- "speaker_confidence" 0–1, and "speaker_basis" saying how you know (Hebrew, short).
-- Skip quotes where the speaker is quoting/mocking someone else, and skip questions by interviewers.
+- "quote" MUST be copied verbatim from the text, contiguous, 8–60 words. No paraphrase inside "quote".
+- ${official ? '"speaker": copy the speaker label of that segment exactly.' : '"speaker": full name only if the transcript, on-screen label, title or description makes it clear; otherwise null. Do not guess.'}
+- "speaker_confidence" 0–1 and "speaker_basis" (Hebrew, short).
+- Skip quotes where the speaker is quoting/mocking someone else, and skip questions by interviewers or chairs managing the debate.
 - "kind": promise | position | claim | achievement | vote_reference | other
 - "normalized": one neutral Hebrew sentence stating what was said, without adjectives or judgement.
 - "topics": 1–4 short Hebrew topic tags.
 Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_confidence":..,"speaker_basis":"..","kind":"..","normalized":"..","topics":[..]}]}`,
-  });
+    });
+    all.push(...(r.statements ?? []));
+  }
+  const r = { statements: all };
 
   const byId = new Map(segs.map((s) => [s.id, s]));
   const full = norm(segs.map((s) => s.text).join(" "));
@@ -128,6 +146,10 @@ Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_con
     if (!q || q.split(" ").length < 4 || !(local.includes(q) || full.includes(q))) continue; // anti-fabrication: quote must exist in transcript
     const first = ids.length ? byId.get(ids[0])! : null, last = ids.length ? byId.get(ids[ids.length - 1])! : null;
     const ctxIds = ids.length ? [ids[0] - 2, ids[0] - 1, ...ids, ids[ids.length - 1] + 1, ids[ids.length - 1] + 2] : [];
+    if (official) {
+      const lbl = first?.speaker ?? null;
+      st.speaker = lbl; st.speaker_confidence = lbl ? 0.99 : 0; st.speaker_basis = "פרוטוקול רשמי של הכנסת";
+    }
     const confident = !!st.speaker && (st.speaker_confidence ?? 0) >= 0.85;
     kept.push({
       media_id: m.id,
@@ -179,19 +201,20 @@ async function compare(m: any, st: any, enqueueRender: (contentId: string) => Pr
   }
   if (!usable.length && !myVotes.length) return 0;
 
-  // blind review: the judge never sees the speaker's name or party
-  const r = await claudeJSON<{ verdicts: Verdict[] }>({
-    operation: "compare", mediaId: m.id, maxTokens: 3500,
+  // blind review: the judge never sees the speaker's name or party.
+  // Stage 1: cheap model screens all candidates; Stage 2: Claude Sonnet re-checks only promising ones.
+  const judge = async (fast: boolean, uu: any[], vv: any[]) => claudeJSON<{ verdicts: Verdict[] }>({
+    fast, operation: fast ? "compare_screen" : "compare", mediaId: m.id, maxTokens: 3500,
     system: `You are a strict, non-partisan fact-checking editor. You compare statements and recorded votes of THE SAME anonymous public figure ("הדובר"). You do not know who they are or their party, and you must apply identical standards to everyone. Prefer "insufficient_context" over a weak claim. Never invent facts. Output JSON only.`,
     prompt: `NEW statement (${fmtDate(st.said_at)}), kind=${st.kind}:
 "${st.quote_text}"
 Context around it: "${(st.context_text ?? "").slice(0, 1200)}"
-${usable.length ? `
+${uu.length ? `
 EARLIER statements by the same person:
-${usable.map((c) => `- prior_id=${c.id} (${fmtDate(c.said_at)}), kind=${c.kind}: "${c.quote_text}"\n  context: "${(ctx.get(c.id)?.context_text ?? "").slice(0, 800)}"`).join("\n")}` : ""}
-${myVotes.length ? `
+${uu.map((c) => `- prior_id=${c.id} (${fmtDate(c.said_at)}), kind=${c.kind}: "${c.quote_text}"\n  context: "${(ctx.get(c.id)?.context_text ?? "").slice(0, 800)}"`).join("\n")}` : ""}
+${vv.length ? `
 RECORDED Knesset plenum votes of the same person (official data):
-${myVotes.map((v) => `- vote_id=${v.id} (${fmtDate(v.vote_date)}): "${v.title}" – motion: ${v.subject ?? "?"} – this person voted: ${v.result}`).join("\n")}` : ""}
+${vv.map((v) => `- vote_id=${v.id} (${fmtDate(v.vote_date)}): "${v.title}" – motion: ${v.subject ?? "?"} – this person voted: ${v.result}`).join("\n")}` : ""}
 
 For each earlier statement (prior_id) choose: consistent | position_change | contradiction | promise_fulfilled | promise_unfulfilled | promise_in_progress | public_work | insufficient_context | unrelated
 For each recorded vote (vote_id) choose: vote_matches | vote_contradicts | insufficient_context | unrelated
@@ -206,6 +229,11 @@ Rules:
 - "headline": neutral Hebrew headline ≤ 12 words, factual, without the person's name.
 Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"explanation":"..","context_check":"..","headline":".."}]}`,
   });
+  const screen = await judge(true, usable, myVotes);
+  const promising = (screen.verdicts ?? []).filter((v) => PUBLISHABLE[v.relation] && (Number(v.confidence) || 0) >= 0.6);
+  const r = promising.length
+    ? await judge(false, usable.filter((c) => promising.some((p) => p.prior_id === c.id)), myVotes.filter((x) => promising.some((p) => p.vote_id === x.id)))
+    : { verdicts: (screen.verdicts ?? []).map((v) => ({ ...v, confidence: Math.min(Number(v.confidence) || 0, 0.5) })) };
 
   let created = 0;
   for (const v of r.verdicts ?? []) {
@@ -225,11 +253,11 @@ Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"
     const earlier = p
       ? `🔹 ${fmtDate(p.said_at)} – "${p.quote_text}"\nמקור: ${pm?.title ?? ""} ${pm?.original_url ?? ""}`
       : `🔹 ${fmtDate(kv.vote_date)} – הצבעה במליאת הכנסת: "${kv.title}" (${kv.subject ?? ""}). הצבעת הדובר: ${kv.result}\nמקור: המאגר הפתוח של הכנסת (הצבעה ${kv.knesset_vote_id})`;
-    const body = `${v.explanation}\n\n${earlier}\n\n🔹 ${fmtDate(st.said_at)} – "${st.quote_text}"\nמקור: ${m.title} ${m.original_url ?? ""}\n\nבדיקת הקשר: ${v.context_check}\n\n* תאריכי ההתבטאויות הם תאריכי פרסום הסרטונים. הדובר זוהה: ${speaker?.name ?? "?"}.`;
+    const body = `${v.explanation}\n\n${earlier}\n\n🔹 ${fmtDate(st.said_at)} – "${st.quote_text}"\nמקור: ${m.title} ${m.original_url ?? ""}\n\nבדיקת הקשר: ${v.context_check}\n\n* ${m.metadata?.knesset_doc ? "התאריך הוא תאריך הישיבה לפי פרוטוקול הכנסת" : "תאריכי ההתבטאויות הם תאריכי פרסום הסרטונים"}. הדובר: ${speaker?.name ?? "?"}.`;
     const canRender = !!p && engine.auto_render && m.editable && m.storage_path && pm?.editable && pm?.storage_path;
     const { data: content, error: cErr } = await sb.from("content_items").insert({
       section, title: `${speaker?.name ?? ""}: ${v.headline}`.trim(), body, sensitivity: "political", status: "pending_review",
-      requires_review: true, comparison_id: cmp.id, render_status: canRender ? "queued" : "not_allowed",
+      requires_review: true, comparison_id: cmp.id, render_status: canRender ? "queued" : "not_allowed", format: canRender ? "video" : "message",
     }).select("id").single();
     if (cErr || !content) continue;
     await sb.from("comparisons").update({ content_id: content.id }).eq("id", cmp.id);
@@ -249,6 +277,10 @@ Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"
 export async function analyzeMedia(mediaId: string, enqueueRender: (contentId: string) => Promise<void>) {
   const { data: m } = await sb.from("media_items").select("*, sources(name, video_editable)").eq("id", mediaId).single();
   if (!m) return;
+  return pipelineCtx.run({ pipeline: m.kind === "article" ? "text" : "video" }, () => analyzeInner(m, enqueueRender));
+}
+
+async function analyzeInner(m: any, enqueueRender: (contentId: string) => Promise<void>) {
   m.source_name = m.sources?.name;
   const engine = await setting<Engine>("engine");
   const manual = !!m.metadata?.manual;
@@ -263,7 +295,7 @@ export async function analyzeMedia(mediaId: string, enqueueRender: (contentId: s
       await sb.from("media_items").update(patch).eq("id", m.id);
       Object.assign(m, patch);
     }
-    if (!manual) {
+    if (!manual && !m.metadata?.knesset_doc) {
       const { count } = await sb.from("transcripts").select("*", { count: "exact", head: true }).gte("created_at", new Date(Date.now() - 86400_000).toISOString());
       if ((count ?? 0) >= engine.max_analyses_per_day) { await setStatus(m.id, "budget_wait", "הגעה למכסת ניתוחים יומית"); return; }
       if (engine.triage) {

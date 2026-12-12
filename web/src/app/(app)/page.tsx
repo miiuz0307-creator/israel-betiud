@@ -3,6 +3,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { sb } from "@/lib/supabase";
 import { Empty, Status, fmtDate, useRows } from "@/components/ui";
+import ForecastCard from "@/components/Forecast";
+import PublishPlan from "@/components/PublishPlan";
 
 type Counts = Record<string, number | null>;
 
@@ -53,6 +55,10 @@ export default function Dashboard() {
             <div className="value">{v ?? "…"}</div>
           </Link>
         ))}
+      </div>
+      <div className="grid g2">
+        <ForecastCard compact />
+        <PublishPlan />
       </div>
       <div className="grid g2">
         <div className="card">

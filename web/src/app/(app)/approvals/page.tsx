@@ -59,7 +59,7 @@ function Outputs({ c }: { c: any }) {
 
 export default function Approvals() {
   const me = useMe();
-  const items = useRows<any>("content_items", (q) => q.select("*, comparisons(relation, confidence, explanation, context_check)").in("status", ["pending_review", "approved", "published"]).order("created_at", { ascending: true }).limit(100));
+  const items = useRows<any>("content_items", (q) => q.select("*, comparisons(relation, confidence, explanation, context_check)").in("status", ["pending_review", "approved", "scheduled", "published"]).order("created_at", { ascending: true }).limit(200));
   const srcs = useRows<any>("content_sources", (q) => q.select(SRC_SELECT));
   const [note, setNote] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
@@ -83,13 +83,25 @@ export default function Approvals() {
   }
 
   const pending = items.rows.filter((c) => c.status === "pending_review");
+  const dataPending = pending.filter((c) => c.data_only);
+  async function approveData() {
+    if (!confirm(`לאשר ${dataPending.length} פריטי נתונים רשמיים (הצבעות כנסת)? עברת על התוכן שלהם?`)) return;
+    const { data: u } = await sb().auth.getUser();
+    const { error } = await sb().from("content_items").update({ status: "approved", approved_by: u.user?.id, approved_at: new Date().toISOString() }).in("id", dataPending.map((c) => c.id));
+    if (error) return alert(error.message);
+    await logActivity("content_approved_batch", "content_items", null as any, { title: `${dataPending.length} פריטי נתונים אושרו` });
+    items.reload();
+  }
   const live = items.rows.filter((c) => c.status !== "pending_review");
 
   return (
     <div className="grid" style={{ gap: 20 }}>
       {!canReview(me.role) && <div className="note">רק "מאשר תוכן" או מנהל יכולים לאשר. אתה רואה את התור במצב צפייה.</div>}
       <div className="card">
-        <h2>ממתינים לאישור ({pending.length})</h2>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h2 style={{ margin: 0 }}>ממתינים לאישור ({pending.length})</h2>
+          {canReview(me.role) && dataPending.length > 1 && <button className="btn sm" onClick={approveData}>אישור מרוכז: {dataPending.length} פריטי נתונים</button>}
+        </div>
         {pending.length === 0 ? <Empty title="אין תכנים שממתינים" text="תכנים שהמנוע או חדר החדשות מכינים יופיעו כאן." /> : pending.map((c) => {
           const s = srcs.rows.filter((x) => x.content_id === c.id);
           const isOpen = open === c.id || pending.length === 1;
@@ -97,7 +109,9 @@ export default function Approvals() {
             <div key={c.id} className="card" style={{ boxShadow: "none", marginBottom: 12 }}>
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <div className="row" style={{ gap: 6 }}>
+                  <span className="badge">{c.format === "video" ? "סרטון" : "הודעה"}</span>
                   <span className="badge">{SECTIONS[c.section]}</span>
+                  {c.data_only && <span className="badge ok">נתונים רשמיים</span>}
                   {c.comparisons && <Relation r={c.comparisons.relation} />}
                   {c.comparisons && <span className="badge">ודאות {Math.round(c.comparisons.confidence * 100)}%</span>}
                   {c.is_sponsored && <span className="badge red">ממומן</span>}
@@ -112,7 +126,7 @@ export default function Approvals() {
               ) : (
                 <div className="row" style={{ alignItems: "flex-start", gap: 16, marginBottom: 10 }}>
                   <div className="row" style={{ flex: 2, alignItems: "flex-start", gap: 12, minWidth: 280 }}>{s.map((x) => <SourcePlayer key={x.id} s={x} />)}</div>
-                  {c.comparison_id && <Outputs c={c} />}
+                  {(c.comparison_id || c.format === "video") && <Outputs c={c} />}
                 </div>
               )}
               {canReview(me.role) && (

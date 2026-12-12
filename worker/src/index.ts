@@ -7,9 +7,13 @@ import { processIngest } from "./ingest.js";
 import { analyzeMedia } from "./analyze.js";
 import { renderContent } from "./render.js";
 import { scanYouTube, scanRss, knessetSync } from "./collect.js";
-import { budgetCheck, BudgetError, MissingKeyError, spend } from "./ai.js";
+import { budgetCheck, BudgetError, MissingKeyError, caps } from "./ai.js";
 import { restNow } from "./shabbat.js";
 import { notify, initPush } from "./notify.js";
+import { protocolsRound, odata, protocolText, parseProtocol } from "./knesset.js";
+import { dataCardsRound } from "./cards.js";
+import { fillSlots } from "./publish.js";
+import { discoveryRound } from "./discovery.js";
 
 const REDIS_URL = process.env.REDIS_URL!;
 const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null, family: 0 });
@@ -69,6 +73,34 @@ async function tick() {
   }
 }
 
+/** One-off check on real official data, no AI: parse the newest committee protocol and build one vote card. */
+async function probeOfficial() {
+  const st = await setting<any>("probe_state", 0);
+  if (st?.done) return;
+  const out: Record<string, unknown> = {};
+  try {
+    const j = await odata(`KNS_DocumentCommitteeSession?$filter=${encodeURIComponent("GroupTypeID eq 23")}&$orderby=Id desc&$top=3`);
+    for (const d of j.value ?? []) {
+      try {
+        const text = await protocolText(d.FilePath);
+        const segs = parseProtocol(text);
+        const speakers = [...new Set(segs.map((s) => s.speaker))];
+        out.protocol = { name: d.DocumentName, url: d.FilePath, chars: text.length, segments: segs.length, speakers: speakers.slice(0, 12), sample: segs[1]?.text.slice(0, 200) };
+        if (segs.length) break;
+      } catch (e) { out.protocol_error = (e as Error).message; }
+    }
+  } catch (e) { out.protocol_error = (e as Error).message; }
+  try {
+    const { dataCardsRound } = await import("./cards.js");
+    const cfg = await setting<any>("data_cards", 0);
+    await saveSetting("data_cards", { ...cfg, enabled: true, per_day: 1 });
+    out.cards_made = await dataCardsRound();
+    await saveSetting("data_cards", cfg);
+  } catch (e) { out.cards_error = (e as Error).message; }
+  await saveSetting("probe_state", { done: true, at: new Date().toISOString(), ...out });
+  await log("probe", "worker", null, { title: "בדיקת מקורות רשמיים", ...out });
+}
+
 async function main() {
   await login();
   const ver = await ffmpegVersion();
@@ -88,15 +120,30 @@ async function main() {
 
   const render = new Worker("render", async (job) => renderContent(job.data.contentId), { connection, concurrency: 1 });
 
+  const gated = async (fn: () => Promise<unknown>) => {
+    const engine = await setting<any>("engine", 0);
+    if (!engine?.enabled) return;
+    try { await fn(); } catch (e) { if (!(e instanceof BudgetError || e instanceof MissingKeyError)) throw e; }
+  };
   const engine = new Worker("engine", async (job) => {
     if (job.name === "tick") return tick();
     if (job.name === "knesset") return knessetSync().catch((e) => { if (!(e instanceof BudgetError)) throw e; });
+    if (job.name === "protocols") return gated(() => protocolsRound(enqueueAnalyze));
+    if (job.name === "cards") return gated(() => dataCardsRound());
+    if (job.name === "discovery") return gated(() => discoveryRound(enqueueAnalyze));
+    if (job.name === "slots") return fillSlots();
+    if (job.name === "probe") return probeOfficial();
   }, { connection, concurrency: 1 });
 
   for (const w of [media, render, engine]) w.on("failed", (j, e) => console.error(w.name, "failed", j?.id, e.message));
   await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
   await engineQ.upsertJobScheduler("knesset", { every: 3600_000 }, { name: "knesset" });
   await engineQ.add("knesset", {}, { jobId: `knesset-boot-${Date.now()}`, removeOnComplete: true, removeOnFail: 20 });
+  await engineQ.upsertJobScheduler("protocols", { every: 30 * 60_000 }, { name: "protocols" });
+  await engineQ.upsertJobScheduler("cards", { every: 60 * 60_000 }, { name: "cards" });
+  await engineQ.upsertJobScheduler("discovery", { every: 2 * 3600_000 }, { name: "discovery" });
+  await engineQ.upsertJobScheduler("slots", { every: 5 * 60_000 }, { name: "slots" });
+  await engineQ.add("probe", {}, { jobId: "probe-official-1", removeOnComplete: true, removeOnFail: 5, delay: 120_000 });
 
   // Shabbat / Yom Tov: pause everything, resume after havdalah
   let resting = false;
@@ -120,13 +167,13 @@ async function main() {
   // budget alert at threshold (once a day)
   setInterval(async () => {
     try {
-      const b = await setting<any>("ai_budget", 0); const s = await spend();
-      const pct = Math.max(s.today / b.daily_usd, s.month / b.monthly_usd) * 100;
+      const c = await caps(); const s = c.spend; const b = await setting<any>("ai_budget", 0) ?? {};
+      const pct = Math.max(c.daily ? s.today / c.daily : 0, c.aiMonthly ? s.month / c.aiMonthly : 0) * 100;
       const st = await setting<any>("engine_state", 0);
       const mark = new Date().toISOString().slice(0, 10);
       if (pct >= (b.alert_at_pct ?? 80) && st?.alert_day !== mark) {
         await saveSetting("engine_state", { ...st, alert_day: mark });
-        await notify("התראת תקציב AI", `נוצלו ${Math.round(pct)}% מהתקרה (היום $${s.today.toFixed(2)}, החודש $${s.month.toFixed(2)})`, "/costs", ["admin"]);
+        await notify("התראת תקציב AI", `נוצלו ${Math.round(pct)}% מהתקרה (היום ₪${(s.today * c.usdIls).toFixed(1)}, החודש ₪${(s.month * c.usdIls).toFixed(1)})`, "/costs", ["admin"]);
       }
     } catch { /* ignore */ }
   }, 10 * 60_000);

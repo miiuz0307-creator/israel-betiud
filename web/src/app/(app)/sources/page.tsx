@@ -9,6 +9,15 @@ const TYPES: Record<string, string> = { youtube: "יוטיוב", telegram: "טל
 export default function Sources() {
   const me = useMe();
   const list = useRows<any>("sources", (q) => q.order("created_at", { ascending: false }));
+  const sugg = useRows<any>("source_suggestions", (q) => q.eq("status", "new").order("hits", { ascending: false }).limit(30));
+  async function acceptSuggestion(x: any) {
+    if (!confirm(`להוסיף את "${x.name}" כמקור מורשה לניתוח? ודא שהשימוש בתכנים שלו מותר.`)) return;
+    const { error } = await sb().from("sources").insert({ name: x.name, type: "youtube", url: x.url, external_id: x.external_id, is_authorized: true, video_editable: false, license_notes: "נוסף מהצעת האיתור ההיסטורי – ניתוח בלבד" });
+    if (error) return alert(error.message);
+    await sb().from("source_suggestions").update({ status: "added" }).eq("id", x.id);
+    logActivity("source_added", "sources", x.external_id, { title: x.name }); list.reload(); sugg.reload();
+  }
+  async function ignoreSuggestion(x: any) { await sb().from("source_suggestions").update({ status: "ignored" }).eq("id", x.id); sugg.reload(); }
   const empty = { name: "", type: "youtube", url: "", is_authorized: false, license_notes: "", video_editable: false, backfill_from: "", scan_every_min: 30 };
   const [f, setF] = useState(empty);
   const [err, setErr] = useState<string | null>(null);
@@ -48,6 +57,17 @@ export default function Sources() {
           </div>
           <p className="small muted" style={{ marginBottom: 0 }}>המנוע סורק רק מקורות שמסומנים "מורשה" ו"פעיל". ביוטיוב המערכת מנתחת בצפייה בלבד ולא מורידה קבצים. עריכת וידאו אפשרית רק לקבצים שהגיעו בהעלאה, בקישור ישיר או בפיד RSS ממקור שסומן "מותר לערוך".</p>
         </form>
+      )}
+      {sugg.rows.length > 0 && (
+        <div className="card">
+          <h2>ערוצים שהאיתור ההיסטורי מצא ({sugg.rows.length})</h2>
+          <p className="small muted" style={{ marginTop: -6 }}>ערוצים עם סרטונים ישנים על דוברים ונושאים מהארכיון. הם לא נסרקים עד שתאשר אותם.</p>
+          <div className="table-wrap"><table><tbody>{sugg.rows.map((x) => (
+            <tr key={x.id}><td style={{ fontWeight: 600 }}><a href={x.url} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>{x.name}</a><div className="small muted">{x.sample_titles.slice(0, 2).join(" · ")}</div></td>
+              <td>{x.hits} סרטונים</td>
+              <td className="row" style={{ flexWrap: "nowrap" }}>{canEdit(me.role) && <><button className="btn sm" onClick={() => acceptSuggestion(x)}>הוסף כמקור</button><button className="btn ghost sm" onClick={() => ignoreSuggestion(x)}>התעלם</button></>}</td></tr>
+          ))}</tbody></table></div>
+        </div>
       )}
       <div className="card">
         {list.rows.length === 0 ? <Empty title="עדיין אין מקורות" text="הוסף את המקורות המורשים שמהם המערכת תאסוף חומרים." /> : (
