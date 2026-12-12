@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sb, setting, log } from "./sb.js";
 import { claudeJSON, geminiVideoJSON, embed, vec, transcribeFile, BudgetError, MissingKeyError, Segment } from "./ai.js";
-import { youtubeId, youtubeMeta } from "./collect.js";
+import { youtubeId, youtubeMeta, knessetPersonId, mkVote } from "./collect.js";
 import { run } from "./ffmpeg.js";
 import { downloadMedia } from "./ingest.js";
 import { notify } from "./notify.js";
@@ -11,6 +11,7 @@ import { notify } from "./notify.js";
 type Engine = { enabled: boolean; auto_render: boolean; min_confidence: number; max_analyses_per_day: number; triage: boolean };
 
 const PUBLISHABLE: Record<string, string> = {
+  vote_matches: "promised_vs_done", vote_contradicts: "then_and_now",
   position_change: "then_and_now", contradiction: "then_and_now", consistent: "then_and_now",
   promise_fulfilled: "promised_vs_done", promise_unfulfilled: "promised_vs_done", promise_in_progress: "promised_vs_done",
   public_work: "national_memory",
@@ -149,76 +150,97 @@ Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_con
 }
 
 // ---------------------------------------------------------------- comparisons
-type Verdict = { prior_id: string; relation: string; confidence: number; explanation: string; context_check: string; headline: string };
+type Verdict = { prior_id?: string; vote_id?: string; relation: string; confidence: number; explanation: string; context_check: string; headline: string };
 
 async function compare(m: any, st: any, enqueueRender: (contentId: string) => Promise<void>) {
   const engine = await setting<Engine>("engine");
   const q = st.embedding;
+  const { data: speaker } = await sb.from("speakers").select("name").eq("id", st.speaker_id).single();
   const { data: prior } = await sb.rpc("match_statements", { q, p_speaker: st.speaker_id, p_before: st.said_at, p_exclude_media: m.id, p_limit: 5, p_min: 0.72 });
   const candidates = (prior ?? []) as any[];
-  if (!candidates.length) return 0;
-  const { data: votes } = await sb.rpc("match_votes", { q, p_limit: 3, p_min: 0.75 });
-  const { data: priorRows } = await sb.from("statements").select("id, context_text, media_id, speaker_uncertain, media_items(title, original_url, published_at, editable, storage_path)").in("id", candidates.map((c) => c.id));
+  const { data: priorRows } = candidates.length
+    ? await sb.from("statements").select("id, context_text, media_id, speaker_uncertain, media_items(title, original_url, published_at, editable, storage_path)").in("id", candidates.map((c) => c.id))
+    : { data: [] as any[] };
   const ctx = new Map((priorRows ?? []).map((p: any) => [p.id, p]));
   const usable = candidates.filter((c) => !ctx.get(c.id)?.speaker_uncertain);
-  if (!usable.length) return 0;
+
+  // this person's own recorded Knesset votes on semantically related items
+  const myVotes: any[] = [];
+  if (speaker?.name && ["position", "promise", "claim", "vote_reference"].includes(st.kind)) {
+    const { data: votes } = await sb.rpc("match_votes", { q, p_limit: 4, p_min: 0.74 });
+    if ((votes ?? []).length) {
+      const pid = await knessetPersonId(st.speaker_id, speaker.name).catch(() => null);
+      if (pid) for (const v of votes as any[]) {
+        const { data: kv } = await sb.from("knesset_votes").select("knesset_vote_id, subject").eq("id", v.id).single();
+        const res = kv ? await mkVote(pid, kv.knesset_vote_id).catch(() => null) : null;
+        if (res) myVotes.push({ ...v, subject: kv?.subject, result: res, knesset_vote_id: kv?.knesset_vote_id });
+      }
+    }
+  }
+  if (!usable.length && !myVotes.length) return 0;
 
   // blind review: the judge never sees the speaker's name or party
   const r = await claudeJSON<{ verdicts: Verdict[] }>({
-    operation: "compare", mediaId: m.id, maxTokens: 3000,
-    system: `You are a strict, non-partisan fact-checking editor. You compare statements by THE SAME anonymous public figure ("הדובר"). You do not know who they are or their party, and you must apply identical standards to everyone. Prefer "insufficient_context" over a weak claim. Never invent facts. Output JSON only.`,
+    operation: "compare", mediaId: m.id, maxTokens: 3500,
+    system: `You are a strict, non-partisan fact-checking editor. You compare statements and recorded votes of THE SAME anonymous public figure ("הדובר"). You do not know who they are or their party, and you must apply identical standards to everyone. Prefer "insufficient_context" over a weak claim. Never invent facts. Output JSON only.`,
     prompt: `NEW statement (${fmtDate(st.said_at)}), kind=${st.kind}:
 "${st.quote_text}"
 Context around it: "${(st.context_text ?? "").slice(0, 1200)}"
-
+${usable.length ? `
 EARLIER statements by the same person:
-${usable.map((c) => `- id=${c.id} (${fmtDate(c.said_at)}), kind=${c.kind}: "${c.quote_text}"\n  context: "${(ctx.get(c.id)?.context_text ?? "").slice(0, 800)}"`).join("\n")}
+${usable.map((c) => `- prior_id=${c.id} (${fmtDate(c.said_at)}), kind=${c.kind}: "${c.quote_text}"\n  context: "${(ctx.get(c.id)?.context_text ?? "").slice(0, 800)}"`).join("\n")}` : ""}
+${myVotes.length ? `
+RECORDED Knesset plenum votes of the same person (official data):
+${myVotes.map((v) => `- vote_id=${v.id} (${fmtDate(v.vote_date)}): "${v.title}" – motion: ${v.subject ?? "?"} – this person voted: ${v.result}`).join("\n")}` : ""}
 
-${(votes ?? []).length ? `Possibly related Knesset plenum votes (overall results only, not this person's vote):\n${(votes as any[]).map((v) => `- ${fmtDate(v.vote_date)}: ${v.title} – ${v.is_accepted === true ? "התקבל" : v.is_accepted === false ? "נדחה" : "?"}`).join("\n")}` : ""}
-
-For each earlier statement decide the relation of NEW to EARLIER:
-consistent | position_change | contradiction | promise_fulfilled | promise_unfulfilled | promise_in_progress | public_work | insufficient_context | unrelated
+For each earlier statement (prior_id) choose: consistent | position_change | contradiction | promise_fulfilled | promise_unfulfilled | promise_in_progress | public_work | insufficient_context | unrelated
+For each recorded vote (vote_id) choose: vote_matches | vote_contradicts | insufficient_context | unrelated
 Rules:
-- contradiction / position_change only if the two cannot both hold, after checking the context (sarcasm, quoting others, conditional statements, changed circumstances, different subject).
-- promise_fulfilled only if EARLIER is a promise and NEW reports the concrete action/result (a vote passing can support this only as context).
-- promise_unfulfilled only if NEW itself shows the promise was not kept (e.g. admits it, or reports the opposite action). Absence of evidence = insufficient_context.
+- contradiction / position_change / vote_contradicts only if the two cannot both hold, after checking the context (sarcasm, quoting others, conditional statements, changed circumstances, a procedural motion such as "transfer to committee" vs. the substance, different subject).
+- promise_fulfilled only if EARLIER is a promise and NEW reports the concrete action/result.
+- promise_unfulfilled only if NEW itself shows the promise was not kept. Absence of evidence = insufficient_context.
 - public_work: NEW reports concrete public action that follows up EARLIER.
+- For votes, read the motion type carefully; a vote on a procedural motion rarely proves a position.
 - confidence 0–1. "explanation" in neutral Hebrew (2–3 sentences, no adjectives, no judgement of the person).
-- "context_check": Hebrew, what you checked in the context and any caveat.
-- "headline": neutral Hebrew headline ≤ 12 words, factual, no loaded words, without the person's name.
-Return {"verdicts":[{"prior_id":"..","relation":"..","confidence":..,"explanation":"..","context_check":"..","headline":".."}]}`,
+- "context_check": Hebrew, what you checked and any caveat.
+- "headline": neutral Hebrew headline ≤ 12 words, factual, without the person's name.
+Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"explanation":"..","context_check":"..","headline":".."}]}`,
   });
 
   let created = 0;
-  const { data: speaker } = await sb.from("speakers").select("name").eq("id", st.speaker_id).single();
   for (const v of r.verdicts ?? []) {
-    const p = usable.find((c) => c.id === v.prior_id);
-    if (!p) continue;
-    const { data: cmp, error } = await sb.from("comparisons").upsert({
-      statement_id: st.id, prior_statement_id: p.id, relation: v.relation,
-      confidence: Math.max(0, Math.min(1, Number(v.confidence) || 0)), explanation: v.explanation, context_check: v.context_check,
-    }, { onConflict: "statement_id,prior_statement_id" }).select("id, content_id").single();
+    const p = v.prior_id ? usable.find((c) => c.id === v.prior_id) : null;
+    const kv = v.vote_id ? myVotes.find((x) => x.id === v.vote_id) : null;
+    if (!p && !kv) continue;
+    const conf = Math.max(0, Math.min(1, Number(v.confidence) || 0));
+    const row = { statement_id: st.id, prior_statement_id: p?.id ?? null, knesset_vote_id: kv?.id ?? null, relation: v.relation, confidence: conf, explanation: v.explanation, context_check: v.context_check };
+    const { data: cmp, error } = p
+      ? await sb.from("comparisons").upsert(row, { onConflict: "statement_id,prior_statement_id" }).select("id, content_id").single()
+      : await sb.from("comparisons").insert(row).select("id, content_id").single();
     if (error || !cmp) continue;
     const section = PUBLISHABLE[v.relation];
-    if (!section || cmp.content_id || (Number(v.confidence) || 0) < engine.min_confidence) continue;
+    if (!section || cmp.content_id || conf < engine.min_confidence) continue;
 
-    const pm = ctx.get(p.id)?.media_items;
-    const body = `${v.explanation}\n\n🔹 ${fmtDate(p.said_at)} – "${p.quote_text}"\nמקור: ${pm?.title ?? ""} ${pm?.original_url ?? ""}\n\n🔹 ${fmtDate(st.said_at)} – "${st.quote_text}"\nמקור: ${m.title} ${m.original_url ?? ""}\n\nבדיקת הקשר: ${v.context_check}\n\n* התאריכים הם תאריכי פרסום הסרטונים. הדובר זוהה: ${speaker?.name ?? "?"}.`;
-    const canRender = engine.auto_render && m.editable && m.storage_path && pm?.editable && pm?.storage_path;
+    const pm = p ? ctx.get(p.id)?.media_items : null;
+    const earlier = p
+      ? `🔹 ${fmtDate(p.said_at)} – "${p.quote_text}"\nמקור: ${pm?.title ?? ""} ${pm?.original_url ?? ""}`
+      : `🔹 ${fmtDate(kv.vote_date)} – הצבעה במליאת הכנסת: "${kv.title}" (${kv.subject ?? ""}). הצבעת הדובר: ${kv.result}\nמקור: המאגר הפתוח של הכנסת (הצבעה ${kv.knesset_vote_id})`;
+    const body = `${v.explanation}\n\n${earlier}\n\n🔹 ${fmtDate(st.said_at)} – "${st.quote_text}"\nמקור: ${m.title} ${m.original_url ?? ""}\n\nבדיקת הקשר: ${v.context_check}\n\n* תאריכי ההתבטאויות הם תאריכי פרסום הסרטונים. הדובר זוהה: ${speaker?.name ?? "?"}.`;
+    const canRender = !!p && engine.auto_render && m.editable && m.storage_path && pm?.editable && pm?.storage_path;
     const { data: content, error: cErr } = await sb.from("content_items").insert({
       section, title: `${speaker?.name ?? ""}: ${v.headline}`.trim(), body, sensitivity: "political", status: "pending_review",
       requires_review: true, comparison_id: cmp.id, render_status: canRender ? "queued" : "not_allowed",
     }).select("id").single();
     if (cErr || !content) continue;
     await sb.from("comparisons").update({ content_id: content.id }).eq("id", cmp.id);
-    await sb.from("content_sources").insert([
-      { content_id: content.id, media_id: pm ? ctx.get(p.id)!.media_id : null, statement_id: p.id, url: pm?.original_url ?? null, note: "התבטאות קודמת" },
-      { content_id: content.id, media_id: m.id, statement_id: st.id, url: m.original_url ?? null, note: "התבטאות חדשה" },
-    ]);
-    await log("comparison_found", "content_items", content.id, { title: v.headline, relation: v.relation, confidence: v.confidence });
+    const srcRows: any[] = [{ content_id: content.id, media_id: m.id, statement_id: st.id, url: m.original_url ?? null, note: "התבטאות חדשה" }];
+    if (p) srcRows.unshift({ content_id: content.id, media_id: ctx.get(p.id)!.media_id, statement_id: p.id, url: pm?.original_url ?? null, note: "התבטאות קודמת" });
+    else srcRows.unshift({ content_id: content.id, url: `https://knesset.gov.il/OdataV4/ParliamentInfo/KNS_PlenumVote(${kv.knesset_vote_id})`, note: `הצבעה בכנסת: ${kv.title}` });
+    await sb.from("content_sources").insert(srcRows);
+    await log("comparison_found", "content_items", content.id, { title: v.headline, relation: v.relation, confidence: conf });
     created++;
     if (canRender) await enqueueRender(content.id);
-    else await notify("ממתין לאישור: " + v.headline, `${speaker?.name ?? ""} · ${v.relation === "promise_fulfilled" ? "הבטחה שקוימה" : "השוואה חדשה"} (ללא עריכת וידאו – ניתוח בלבד)`);
+    else await notify("ממתין לאישור: " + v.headline, `${speaker?.name ?? ""} · ${p ? "השוואה חדשה (ניתוח בלבד, בלי עריכת וידאו)" : "התבטאות מול הצבעה בכנסת"}`);
   }
   return created;
 }

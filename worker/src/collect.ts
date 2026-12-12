@@ -146,14 +146,45 @@ export async function scanRss(src: any, enqueue: (mediaId: string, prio: number)
 // ---------------- Knesset open data ----------------
 function pick(o: any, names: string[]) { for (const n of names) if (o[n] !== undefined && o[n] !== null) return o[n]; return null; }
 
+async function odata(path: string) {
+  const cfg = await setting<any>("knesset", 60_000);
+  const r = await fetch(`${cfg.odata_base}/${path}`, { headers: { accept: "application/json" } });
+  if (!r.ok) throw new Error(`Knesset OData HTTP ${r.status}`);
+  return (await r.json()) as any;
+}
+
+/** Map a speaker to a Knesset person id (exact first+last name match only). */
+export async function knessetPersonId(speakerId: string, name: string): Promise<number | null> {
+  const { data: sp } = await sb.from("speakers").select("knesset_person_id").eq("id", speakerId).single();
+  if (sp?.knesset_person_id) return sp.knesset_person_id;
+  const parts = name.replace(/["'׳״]/g, "").trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  for (let i = 1; i < parts.length; i++) {
+    const first = parts.slice(0, i).join(" "), last = parts.slice(i).join(" ");
+    const j = await odata(`KNS_Person?$filter=${encodeURIComponent(`FirstName eq '${first}' and LastName eq '${last}'`)}&$top=2`);
+    if ((j.value ?? []).length === 1) {
+      const id = j.value[0].Id ?? j.value[0].PersonID;
+      await sb.from("speakers").update({ knesset_person_id: id }).eq("id", speakerId);
+      return id;
+    }
+  }
+  return null;
+}
+
+/** How a specific MK voted in a specific plenum vote: "בעד" / "נגד" / "נמנע" / null. */
+export async function mkVote(personId: number, voteId: number): Promise<string | null> {
+  const j = await odata(`KNS_PlenumVoteResult?$filter=${encodeURIComponent(`MkId eq ${personId} and VoteID eq ${voteId}`)}&$top=1`);
+  return j.value?.[0]?.ResultDesc ?? null;
+}
+
 export async function knessetSync() {
   const cfg = await setting<any>("knesset", 0);
   if (!cfg?.enabled) return 0;
   let total = 0;
   try {
-    for (let round = 0; round < 5; round++) {
+    for (let round = 0; round < 30; round++) {
       const filter = cfg.cursor ? `Id gt ${cfg.cursor}` : `VoteDateTime ge ${cfg.since}T00:00:00Z`;
-      const url = `${cfg.odata_base}/KNS_PlenumVote?$filter=${encodeURIComponent(filter)}&$orderby=Id&$top=200`;
+      const url = `${cfg.odata_base}/KNS_PlenumVote?$filter=${encodeURIComponent(filter)}&$orderby=Id&$top=100`;
       const r = await fetch(url, { headers: { accept: "application/json" } });
       if (!r.ok) throw new Error(`Knesset OData HTTP ${r.status} (${url})`);
       const j: any = await r.json();
@@ -166,7 +197,7 @@ export async function knessetSync() {
         for_count: pick(v, ["ForOptionCount", "TotalFor", "AcceptedCount"]),
         against_count: pick(v, ["AgainstOptionCount", "TotalAgainst"]),
         abstain_count: pick(v, ["AbstainOptionCount", "TotalAbstain"]),
-        is_accepted: pick(v, ["IsAccepted", "IsAccepted_"]),
+        is_accepted: null,
         raw: v,
       })).filter((x: any) => x.knesset_vote_id);
       if (!rows.length) break;
@@ -179,8 +210,16 @@ export async function knessetSync() {
       total += rows.length;
       cfg.cursor = rows[rows.length - 1].knesset_vote_id;
       await saveSetting("knesset", cfg);
-      if (rows.length < 200) break;
+      if (rows.length < 100) break;
     }
+    // embeddings for votes stored before a Gemini key existed
+    try {
+      const { data: missing } = await sb.from("knesset_votes").select("id, title, subject").is("embedding", null).limit(300);
+      if (missing?.length) {
+        const vecs = await embed(missing.map((x) => [x.title, x.subject].filter(Boolean).join(" – ") || "הצבעה"), "embed_votes");
+        for (let i = 0; i < missing.length; i++) await sb.from("knesset_votes").update({ embedding: vec(vecs[i]) }).eq("id", missing[i].id);
+      }
+    } catch (e) { if (!(e instanceof BudgetError || e instanceof MissingKeyError)) throw e; }
     await setIntegration("knesset", true);
     if (total) await log("knesset_sync", "knesset_votes", null, { title: `${total} הצבעות נקלטו` });
   } catch (e) {

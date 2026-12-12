@@ -21,7 +21,7 @@ function SourcePlayer({ s }: { s: any }) {
         <video src={`${url}#t=${start}${st?.end_sec ? `,${end}` : ""}`} controls preload="metadata" style={{ width: "100%", borderRadius: 10, background: "#000", maxHeight: 320 }} />
       ) : yid ? (
         <iframe src={`https://www.youtube-nocookie.com/embed/${yid}?start=${start}${st?.end_sec ? `&end=${end}` : ""}`} style={{ width: "100%", aspectRatio: "16/9", border: 0, borderRadius: 10 }} allow="encrypted-media; picture-in-picture" allowFullScreen title="מקור" />
-      ) : <div className="note">אין תצוגה זמינה</div>}
+      ) : !m && s.url ? <div className="note">מקור נתונים רשמי: <a href={s.url} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>פתח</a></div> : <div className="note">אין תצוגה זמינה</div>}
       {st && <div style={{ marginTop: 6 }}>״{st.quote_text}״ <span className="small muted">— {st.speakers?.name ?? "לא מזוהה"}{st.speaker_uncertain && " (זיהוי לא ודאי)"}</span></div>}
       <div className="small muted">{m?.sources?.name ?? m?.title}{m?.original_url && <> · <a href={m.original_url} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>קישור מקורי</a></>}</div>
     </div>

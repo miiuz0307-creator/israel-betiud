@@ -33,7 +33,7 @@ function Findings() {
       {rows.rows.length === 0 ? <Empty title="אין ממצאים עדיין" text="הממצאים יופיעו כאן אחרי שהמנוע ינתח סרטונים." /> : rows.rows.map((c) => (
         <div key={c.id} style={{ borderBottom: "1px solid var(--line)", padding: "12px 0" }}>
           <div className="row" style={{ gap: 6 }}><Relation r={c.relation} /><span className="badge">ודאות {Math.round(c.confidence * 100)}%</span><strong>{c.statements?.speakers?.name}</strong></div>
-          <div className="small" style={{ marginTop: 6 }}>{fmtDate(c.prior?.said_at)}: ״{c.prior?.quote_text}״</div>
+          <div className="small" style={{ marginTop: 6 }}>{c.prior ? <>{fmtDate(c.prior.said_at)}: ״{c.prior.quote_text}״</> : "מול הצבעה במליאת הכנסת"}</div>
           <div className="small">{fmtDate(c.statements?.said_at)}: ״{c.statements?.quote_text}״</div>
           <div className="small muted" style={{ marginTop: 4 }}>{c.explanation}</div>
         </div>
