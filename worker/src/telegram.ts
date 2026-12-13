@@ -40,3 +40,18 @@ export async function sendVideo(chatId: string, file: string, caption: string) {
 export const editText = (chatId: string, id: number, text: string) => call("editMessageText", { chat_id: chatId, message_id: id, text: text.slice(0, 4096) });
 export const editCaption = (chatId: string, id: number, caption: string) => call("editMessageCaption", { chat_id: chatId, message_id: id, caption: caption.slice(0, 1024) });
 export const deleteMsg = (chatId: string, id: number) => call("deleteMessage", { chat_id: chatId, message_id: id });
+
+/** Record every chat the bot is added to (or removed from), so the admin can pick them without copying ids. */
+export async function pollChats(save: (c: { chat_id: string; title: string | null; type: string; username: string | null; bot_status: string }) => Promise<void>, offset: number) {
+  if (!process.env.TELEGRAM_BOT_TOKEN) return offset;
+  const ups = await call("getUpdates", { offset, timeout: 0, allowed_updates: ["my_chat_member", "message", "channel_post"] }) as any[];
+  let next = offset;
+  for (const u of ups) {
+    next = Math.max(next, u.update_id + 1);
+    const chat = u.my_chat_member?.chat ?? u.message?.chat ?? u.channel_post?.chat;
+    if (!chat || chat.type === "private") continue;
+    const status = u.my_chat_member?.new_chat_member?.status ?? "member";
+    await save({ chat_id: String(chat.id), title: chat.title ?? null, type: chat.type, username: chat.username ?? null, bot_status: status });
+  }
+  return next;
+}

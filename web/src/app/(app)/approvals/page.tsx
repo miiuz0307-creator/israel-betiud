@@ -6,7 +6,7 @@ import { useMe, canReview } from "@/components/Shell";
 
 const SRC_SELECT = "*, statements(quote_text, start_sec, end_sec, said_at, speaker_uncertain, speakers(name)), media_items(id, title, original_url, published_at, rights, storage_path, editable, metadata, sources(name))";
 
-function SourcePlayer({ s }: { s: any }) {
+export function SourcePlayer({ s }: { s: any }) {
   const m = s.media_items, st = s.statements;
   const [url, setUrl] = useState<string | null>(null);
   const start = Math.max(0, Math.floor((st?.start_sec ?? 0) - 1)), end = Math.ceil((st?.end_sec ?? 0) + 1);
@@ -28,7 +28,7 @@ function SourcePlayer({ s }: { s: any }) {
   );
 }
 
-function Outputs({ c }: { c: any }) {
+export function Outputs({ c }: { c: any }) {
   const [fmt, setFmt] = useState<string>(c.outputs?.[0]?.format ?? "");
   const [urls, setUrls] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -129,7 +129,7 @@ export default function Approvals() {
                 </div>
                 <span className="small muted">{fmtDate(c.created_at)}</span>
               </div>
-              <h3 style={{ margin: "10px 0 4px" }}>{c.title}</h3>
+              <h3 style={{ margin: "10px 0 4px" }}><a href={`/item/${c.id}`} style={{ textDecoration: "underline" }}>{c.title}</a></h3>
               {c.body && <p style={{ whiteSpace: "pre-wrap", margin: "0 0 10px" }}>{c.body}</p>}
               {s.length === 0 ? <div className="err">אין מקור מצורף – אין לאשר.</div> : !isOpen ? (
                 <button className="btn ghost sm" onClick={() => setOpen(c.id)}>הצג מקור לצד הסרטון הערוך</button>

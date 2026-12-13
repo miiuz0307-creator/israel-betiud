@@ -134,6 +134,10 @@ async function main() {
     try {
       if (job.name === "ingest") return await processIngest(job, (id) => enqueueAnalyze(id, 2));
       if (job.name === "analyze") return await analyzeMedia(job.data.mediaId, enqueueRender);
+      if (job.name === "notify_item") {
+        const { data: c } = await sb.from("content_items").select("title, format").eq("id", job.data.contentId).single();
+        return await notify(c?.format === "video" ? "סרטון חדש לאישור" : "הודעה חדשה לאישור", c?.title ?? "", `/item/${job.data.contentId}`);
+      }
       if (job.name === "correct") return await correctPublished(job.data.contentId, job.data.mode, job.data.note);
       if (job.name === "push_test") return await notify("ההתראות פעילות ✅", "מכשיר זה יקבל התראה בכל פעם שסרטון מוכן לאישור.", "/", [], job.data.userId);
       throw new Error(`unknown job ${job.name}`);
@@ -155,6 +159,7 @@ async function main() {
     if (job.name === "discovery") return gated(() => discoveryRound(enqueueAnalyze));
     if (job.name === "slots") return fillSlots();
     if (job.name === "publish") return publishDue();
+    if (job.name === "publish_now") return publishDue(job.data.contentId);
     if (job.name === "anomaly") return anomalyCheck();
     if (job.name === "probe") return probeOfficial();
   }, { connection, concurrency: 1 });
@@ -192,6 +197,16 @@ async function main() {
   };
   await checkRest();
   setInterval(checkRest, 60_000);
+
+  // chats the publishing bot was added to → shown in the admin so nobody has to copy ids
+  const { pollChats } = await import("./telegram.js");
+  let tgOffset = Number((await setting<any>("tg_offset", 0))?.offset ?? 0);
+  setInterval(async () => {
+    try {
+      const next = await pollChats(async (c) => { await sb.from("tg_chats").upsert({ ...c, updated_at: new Date().toISOString() }); }, tgOffset);
+      if (next !== tgOffset) { tgOffset = next; await saveSetting("tg_offset", { offset: next }); }
+    } catch (e) { console.error("tg poll", (e as Error).message); }
+  }, 20_000);
 
   // emergency stop from the app: pause everything within seconds
   let killed = false;

@@ -175,7 +175,7 @@ export async function renderContent(contentId: string) {
     }
     await sb.from("content_items").update({ outputs, output_media_id: outputs[0].media_id, render_status: "done" }).eq("id", contentId);
     await log("video_rendered", "content_items", contentId, { title: c.title });
-    await notify("סרטון חדש מוכן לאישור", c.title);
+    await notify("סרטון חדש מוכן לאישור", c.title, `/item/${c.id}`);
   } catch (e) {
     await sb.from("content_items").update({ render_status: "failed" }).eq("id", contentId);
     await log("render_failed", "content_items", contentId, { title: c.title, error: (e as Error).message.slice(0, 300) });
@@ -221,7 +221,7 @@ async function renderSingle(c: any) {
     }
     await sb.from("content_items").update({ outputs, output_media_id: outputs[0]?.media_id ?? null, render_status: "done" }).eq("id", c.id);
     await log("video_rendered", "content_items", c.id, { title: c.title });
-    await notify("סרטון חדש מוכן לאישור", c.title);
+    await notify("סרטון חדש מוכן לאישור", c.title, `/item/${c.id}`);
   } catch (e) {
     await sb.from("content_items").update({ render_status: "failed" }).eq("id", c.id);
     throw e;

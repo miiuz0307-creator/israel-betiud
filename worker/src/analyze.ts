@@ -270,7 +270,6 @@ Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"
     await log("comparison_found", "content_items", content.id, { title: v.headline, relation: v.relation, confidence: conf });
     created++;
     if (canRender) await enqueueRender(content.id);
-    else await notify("ממתין לאישור: " + v.headline, `${speaker?.name ?? ""} · ${p ? "השוואה חדשה (ניתוח בלבד, בלי עריכת וידאו)" : "התבטאות מול הצבעה בכנסת"}`);
   }
   return created;
 }
@@ -294,7 +293,6 @@ async function newsHighlight(m: any, sts: any[], enqueueRender: (contentId: stri
   }, [{ media_id: m.id, statement_id: best.id, url: m.original_url ?? null, note: official ? "פרוטוקול הכנסת" : "המקור" }], `${sp?.name ?? ""} ${best.normalized ?? ""} ${best.quote_text}`);
   if (!id) return 0;
   if (canRender) await enqueueRender(id);
-  else await notify("ממתין לאישור: חדשות", `${sp?.name ?? ""}: ${(best.normalized ?? best.quote_text).slice(0, 90)}`);
   return 1;
 }
 

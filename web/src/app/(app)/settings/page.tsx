@@ -87,6 +87,10 @@ export default function Settings() {
               const r = await fetch("/api/telegram", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: cfg.distribution.control_chat_id }) });
               const j = await r.json(); alert(r.ok ? `החיבור תקין ✅${j.title ? ` – נשלחה הודעת בדיקה לערוץ "${j.title}"` : ` – הבוט @${j.bot}`}` : j.error); integ.reload();
             }}>בדוק חיבור ושלח הודעת בדיקה</button>}
+            {isAdmin && <button className="btn ghost sm" onClick={async () => {
+              const r = await fetch("/api/test-items", { method: "POST" }); const j = await r.json();
+              alert(r.ok ? `נוצרו ${j.ids.length} פריטי בדיקה. תקבל התראה לטלפון – לחץ עליה, אשר או "פרסם עכשיו".` : j.error);
+            }}>צור פריטי בדיקה (הודעה + סרטון)</button>}
           </div>
           {cfg.trial && cfg.trial_publishing && (
             <div className="row">

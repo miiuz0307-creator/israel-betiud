@@ -41,3 +41,11 @@ export function mediaQueue(): Queue | null {
   if (!queue) queue = new Queue("media", { connection: conn });
   return queue;
 }
+
+let engineQ: Queue | null = null;
+export function engineQueue(): Queue | null {
+  const conn = redisConn();
+  if (!conn) return null;
+  if (!engineQ) engineQ = new Queue("engine", { connection: conn });
+  return engineQ;
+}
