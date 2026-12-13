@@ -49,7 +49,7 @@ function Outputs({ c }: { c: any }) {
   return (
     <div style={{ flex: 1, minWidth: 260 }}>
       <div className="tabs" style={{ marginBottom: 6 }}>
-        {(c.outputs ?? []).map((o: any) => <button key={o.format} className={`tab ${fmt === o.format ? "on" : ""}`} onClick={() => setFmt(o.format)}>{o.format === "vertical" ? "אנכי" : "מסך מפוצל"}</button>)}
+        {(c.outputs ?? []).map((o: any) => <button key={o.format} className={`tab ${fmt === o.format ? "on" : ""}`} onClick={() => setFmt(o.format)}>{o.format === "vertical" ? "אנכי" : o.format === "horizontal" ? "רוחבי" : "מסך מפוצל"}</button>)}
       </div>
       {urls[fmt] ? <video key={fmt} src={urls[fmt]} controls preload="metadata" style={{ width: "100%", borderRadius: 10, background: "#000", maxHeight: fmt === "vertical" ? 520 : 320 }} /> : <div className="note">טוען…</div>}
       {urls[fmt] && <a className="btn ghost sm" style={{ marginTop: 6 }} href={urls[fmt]} download>הורדה</a>}
@@ -100,7 +100,7 @@ export default function Approvals() {
       <div className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h2 style={{ margin: 0 }}>ממתינים לאישור ({pending.length})</h2>
-          {canReview(me.role) && dataPending.length > 1 && <button className="btn sm" onClick={approveData}>אישור מרוכז: {dataPending.length} פריטי נתונים</button>}
+          {canReview(me.role) && dataPending.length > 1 && <button className="btn sm" onClick={approveData}>אישור מרוכז לנתונים רשמיים ({dataPending.length})</button>}
         </div>
         {pending.length === 0 ? <Empty title="אין תכנים שממתינים" text="תכנים שהמנוע או חדר החדשות מכינים יופיעו כאן." /> : pending.map((c) => {
           const s = srcs.rows.filter((x) => x.content_id === c.id);
@@ -112,6 +112,7 @@ export default function Approvals() {
                   <span className="badge">{c.format === "video" ? "סרטון" : "הודעה"}</span>
                   <span className="badge">{SECTIONS[c.section]}</span>
                   {c.data_only && <span className="badge ok">נתונים רשמיים</span>}
+                  {c.category && <span className="badge">{({ news: "חדשות", comparison: "השוואה", promise: "הבטחות ועשייה", vote: "הצבעה", archive: "ארכיון" } as any)[c.category]}</span>}
                   {c.comparisons && <Relation r={c.comparisons.relation} />}
                   {c.comparisons && <span className="badge">ודאות {Math.round(c.comparisons.confidence * 100)}%</span>}
                   {c.is_sponsored && <span className="badge red">ממומן</span>}

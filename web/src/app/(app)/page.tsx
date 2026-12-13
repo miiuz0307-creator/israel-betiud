@@ -5,6 +5,7 @@ import { sb } from "@/lib/supabase";
 import { Empty, Status, fmtDate, useRows } from "@/components/ui";
 import ForecastCard from "@/components/Forecast";
 import PublishPlan from "@/components/PublishPlan";
+import TrialCard from "@/components/Trial";
 
 type Counts = Record<string, number | null>;
 
@@ -56,6 +57,7 @@ export default function Dashboard() {
           </Link>
         ))}
       </div>
+      <TrialCard />
       <div className="grid g2">
         <ForecastCard compact />
         <PublishPlan />

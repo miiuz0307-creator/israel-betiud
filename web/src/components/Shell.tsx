@@ -20,6 +20,7 @@ export const NAV: { href: string; label: string; icon: string; sub: string }[] =
   { href: "/archive", label: "ארכיון חכם", icon: "search", sub: "חיפוש בכל החומרים שנקלטו" },
   { href: "/sources", label: "ניהול מקורות", icon: "link", sub: "מקורות מורשים לאיסוף" },
   { href: "/groups", label: "ניהול קבוצות", icon: "users", sub: "קבוצות הפצה בוואטסאפ ובטלגרם" },
+  { href: "/audience", label: "קהל וצמיחה", icon: "pulse", sub: "צמיחה, הצטרפויות, עזיבות ועלות ייצור" },
   { href: "/ads", label: "ניהול פרסומות", icon: "megaphone", sub: "מפרסמים, מחירון וקמפיינים" },
   { href: "/finance", label: "הכנסות והוצאות", icon: "money", sub: "רישום כספי" },
   { href: "/costs", label: "מרכז עלויות AI", icon: "gauge", sub: "תקרות יומיות וחודשיות ומעקב הוצאות" },

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { sb, setting, log } from "./sb.js";
 import { claudeJSON, geminiVideoJSON, embed, vec, transcribeFile, BudgetError, MissingKeyError, Segment, pipelineCtx } from "./ai.js";
 import { protocolSegments } from "./knesset.js";
+import { createContent, categoryForRelation } from "./content.js";
 import { youtubeId, youtubeMeta, knessetPersonId, mkVote } from "./collect.js";
 import { run } from "./ffmpeg.js";
 import { downloadMedia } from "./ingest.js";
@@ -86,7 +87,7 @@ async function getTranscript(m: any): Promise<Segment[]> {
 }
 
 // ---------------------------------------------------------------- statements
-type Extracted = { segment_ids: number[]; quote: string; speaker: string | null; speaker_confidence: number; speaker_basis: string; kind: string; normalized: string; topics: string[] };
+type Extracted = { segment_ids: number[]; quote: string; speaker: string | null; speaker_confidence: number; speaker_basis: string; kind: string; normalized: string; topics: string[]; newsworthiness?: number };
 
 async function speakerId(name: string) {
   const n = name.trim();
@@ -130,7 +131,8 @@ Rules:
 - "kind": promise | position | claim | achievement | vote_reference | other
 - "normalized": one neutral Hebrew sentence stating what was said, without adjectives or judgement.
 - "topics": 1–4 short Hebrew topic tags.
-Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_confidence":..,"speaker_basis":"..","kind":"..","normalized":"..","topics":[..]}]}`,
+- "newsworthiness" 0–1: how significant and timely this is for a general Israeli news audience (new information, concrete decisions, commitments, results). Judge the content only, never the speaker's side.
+Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_confidence":..,"speaker_basis":"..","kind":"..","normalized":"..","topics":[..],"newsworthiness":..}]}`,
     });
     all.push(...(r.statements ?? []));
   }
@@ -157,7 +159,7 @@ Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_con
       speaker_confidence: Math.max(0, Math.min(1, st.speaker_confidence ?? 0)),
       speaker_uncertain: !confident,
       quote_text: st.quote.trim(), normalized: st.normalized, kind: ["promise", "position", "claim", "achievement", "vote_reference", "other"].includes(st.kind) ? st.kind : "other",
-      topics: (st.topics ?? []).slice(0, 4), segment_ids: ids,
+      topics: (st.topics ?? []).slice(0, 4), segment_ids: ids, newsworthiness: Math.max(0, Math.min(1, Number(st.newsworthiness) || 0)),
       start_sec: first?.start ?? null, end_sec: last?.end ?? null, said_at: m.published_at,
       context_text: ctxIds.filter((i) => byId.has(i)).map((i) => byId.get(i)!.text).join(" "),
     });
@@ -166,7 +168,7 @@ Return {"statements":[{"segment_ids":[..],"quote":"..","speaker":..,"speaker_con
   const vecs = await embed(kept.map((k) => `${k.normalized ?? ""} | ${k.topics.join(", ")} | ${k.quote_text}`), "embed_statements", m.id);
   kept.forEach((k, i) => (k.embedding = vec(vecs[i])));
   await sb.from("statements").delete().eq("media_id", m.id);
-  const { data, error } = await sb.from("statements").insert(kept).select("id, speaker_id, speaker_uncertain, quote_text, normalized, kind, said_at, start_sec, end_sec, context_text, embedding");
+  const { data, error } = await sb.from("statements").insert(kept).select("id, speaker_id, speaker_uncertain, quote_text, normalized, kind, said_at, start_sec, end_sec, context_text, embedding, newsworthiness, topics");
   if (error) throw new Error(error.message);
   return data ?? [];
 }
@@ -255,22 +257,45 @@ Return {"verdicts":[{"prior_id"|"vote_id":"..","relation":"..","confidence":..,"
       : `🔹 ${fmtDate(kv.vote_date)} – הצבעה במליאת הכנסת: "${kv.title}" (${kv.subject ?? ""}). הצבעת הדובר: ${kv.result}\nמקור: המאגר הפתוח של הכנסת (הצבעה ${kv.knesset_vote_id})`;
     const body = `${v.explanation}\n\n${earlier}\n\n🔹 ${fmtDate(st.said_at)} – "${st.quote_text}"\nמקור: ${m.title} ${m.original_url ?? ""}\n\nבדיקת הקשר: ${v.context_check}\n\n* ${m.metadata?.knesset_doc ? "התאריך הוא תאריך הישיבה לפי פרוטוקול הכנסת" : "תאריכי ההתבטאויות הם תאריכי פרסום הסרטונים"}. הדובר: ${speaker?.name ?? "?"}.`;
     const canRender = !!p && engine.auto_render && m.editable && m.storage_path && pm?.editable && pm?.storage_path;
-    const { data: content, error: cErr } = await sb.from("content_items").insert({
-      section, title: `${speaker?.name ?? ""}: ${v.headline}`.trim(), body, sensitivity: "political", status: "pending_review",
+    const srcRows: any[] = [{ media_id: m.id, statement_id: st.id, url: m.original_url ?? null, note: "התבטאות חדשה" }];
+    if (p) srcRows.unshift({ media_id: ctx.get(p.id)!.media_id, statement_id: p.id, url: pm?.original_url ?? null, note: "התבטאות קודמת" });
+    else srcRows.unshift({ url: `https://knesset.gov.il/OdataV4/ParliamentInfo/KNS_PlenumVote(${kv.knesset_vote_id})`, note: `הצבעה בכנסת: ${kv.title}` });
+    const contentId = await createContent({
+      section, category: categoryForRelation(v.relation), title: `${speaker?.name ?? ""}: ${v.headline}`.trim(), body, sensitivity: "political", status: "pending_review",
       requires_review: true, comparison_id: cmp.id, render_status: canRender ? "queued" : "not_allowed", format: canRender ? "video" : "message",
-    }).select("id").single();
-    if (cErr || !content) continue;
+    }, srcRows, `${speaker?.name ?? ""} ${v.headline} ${st.quote_text} ${p?.quote_text ?? kv?.title ?? ""}`);
+    if (!contentId) continue;
+    const content = { id: contentId };
     await sb.from("comparisons").update({ content_id: content.id }).eq("id", cmp.id);
-    const srcRows: any[] = [{ content_id: content.id, media_id: m.id, statement_id: st.id, url: m.original_url ?? null, note: "התבטאות חדשה" }];
-    if (p) srcRows.unshift({ content_id: content.id, media_id: ctx.get(p.id)!.media_id, statement_id: p.id, url: pm?.original_url ?? null, note: "התבטאות קודמת" });
-    else srcRows.unshift({ content_id: content.id, url: `https://knesset.gov.il/OdataV4/ParliamentInfo/KNS_PlenumVote(${kv.knesset_vote_id})`, note: `הצבעה בכנסת: ${kv.title}` });
-    await sb.from("content_sources").insert(srcRows);
     await log("comparison_found", "content_items", content.id, { title: v.headline, relation: v.relation, confidence: conf });
     created++;
     if (canRender) await enqueueRender(content.id);
     else await notify("ממתין לאישור: " + v.headline, `${speaker?.name ?? ""} · ${p ? "השוואה חדשה (ניתוח בלבד, בלי עריכת וידאו)" : "התבטאות מול הצבעה בכנסת"}`);
   }
   return created;
+}
+
+// ---------------------------------------------------------------- current news
+/** One highlight per fresh source: the most newsworthy on-record statement, with its original source. */
+async function newsHighlight(m: any, sts: any[], enqueueRender: (contentId: string) => Promise<void>) {
+  const mix = await setting<any>("content_mix");
+  const fresh = m.published_at && Date.now() - new Date(m.published_at).getTime() < 48 * 3600_000;
+  if (!fresh) return 0;
+  const best = sts.filter((s) => s.speaker_id && !s.speaker_uncertain && (s.newsworthiness ?? 0) >= (mix?.min_news_score ?? 0.75))
+    .sort((a, b) => (b.newsworthiness ?? 0) - (a.newsworthiness ?? 0))[0];
+  if (!best) return 0;
+  const { data: sp } = await sb.from("speakers").select("name").eq("id", best.speaker_id).single();
+  const official = !!m.metadata?.knesset_doc;
+  const canRender = !official && m.editable && m.storage_path;
+  const body = `🎙️ ${sp?.name ?? ""} · ${fmtDate(m.published_at)}\n«${best.quote_text}»\n\n${best.normalized ?? ""}\n\nמקור: ${m.title}${m.original_url ? `\n${m.original_url}` : ""}`;
+  const id = await createContent({
+    section: "breaking", category: "news", title: `${sp?.name ?? ""}: ${best.normalized ?? best.quote_text}`.slice(0, 300), body,
+    sensitivity: "political", status: "pending_review", requires_review: true, format: canRender ? "video" : "message", render_status: canRender ? "queued" : "not_allowed",
+  }, [{ media_id: m.id, statement_id: best.id, url: m.original_url ?? null, note: official ? "פרוטוקול הכנסת" : "המקור" }], `${sp?.name ?? ""} ${best.normalized ?? ""} ${best.quote_text}`);
+  if (!id) return 0;
+  if (canRender) await enqueueRender(id);
+  else await notify("ממתין לאישור: חדשות", `${sp?.name ?? ""}: ${(best.normalized ?? best.quote_text).slice(0, 90)}`);
+  return 1;
 }
 
 // ---------------------------------------------------------------- main
@@ -312,6 +337,7 @@ async function analyzeInner(m: any, enqueueRender: (contentId: string) => Promis
     await setStatus(m.id, "comparing");
     let found = 0;
     for (const st of sts) if (st.speaker_id && !st.speaker_uncertain) found += await compare(m, st, enqueueRender);
+    found += await newsHighlight(m, sts, enqueueRender);
     await setStatus(m.id, "done");
     await log("media_analyzed", "media_items", m.id, { title: m.title, statements: sts.length, comparisons: found });
   } catch (e) {

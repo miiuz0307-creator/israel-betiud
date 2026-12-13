@@ -19,7 +19,7 @@ export default function Settings() {
   useEffect(() => {
     sb().from("settings").select("value").eq("key", "activity_hours").single().then(({ data }) => setHours(data?.value ?? null));
     sb().from("settings").select("value").eq("key", "engine").single().then(({ data }) => setEngine(data?.value ?? null));
-    sb().from("settings").select("key, value").in("key", ["publishing", "knesset_protocols", "discovery", "data_cards"]).then(({ data }) => setCfg(Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))));
+    sb().from("settings").select("key, value").in("key", ["publishing", "knesset_protocols", "discovery", "data_cards", "content_mix"]).then(({ data }) => setCfg(Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))));
   }, []);
 
   async function test(key: string) {
@@ -83,6 +83,21 @@ export default function Settings() {
                 <input className="input" style={{ width: 90 }} type="number" min="0" disabled={!isAdmin} value={cfg.publishing[k][f]} onChange={(e) => setCfg({ ...cfg, publishing: { ...cfg.publishing, [k]: { ...cfg.publishing[k], [f]: Number(e.target.value) } } })} /></div>
             )))}
           </div>
+          {cfg.content_mix && <>
+            <h2 style={{ fontSize: 14 }}>תמהיל תוכן (% מהפרסומים)</h2>
+            <div className="row">
+              {Object.entries({ news: "חדשות ותיעוד אקטואלי", comparison: "השוואות מהעבר", promise: "הבטחות ועשייה", vote: "הצבעות רלוונטיות", archive: "ארכיון" }).map(([k, l]) => (
+                <div className="field" key={k}><label>{l}</label><input className="input" style={{ width: 90 }} type="number" min="0" max="100" disabled={!isAdmin} value={cfg.content_mix.targets[k]} onChange={(e) => setCfg({ ...cfg, content_mix: { ...cfg.content_mix, targets: { ...cfg.content_mix.targets, [k]: Number(e.target.value) } } })} /></div>
+              ))}
+            </div>
+            <div className="row">
+              <div className="field"><label>תקרה להצבעות (%)</label><input className="input" style={{ width: 90 }} type="number" disabled={!isAdmin} value={cfg.content_mix.max_share.vote} onChange={(e) => setCfg({ ...cfg, content_mix: { ...cfg.content_mix, max_share: { ...cfg.content_mix.max_share, vote: Number(e.target.value) } } })} /></div>
+              <div className="field"><label>תקרה לארכיון (%)</label><input className="input" style={{ width: 90 }} type="number" disabled={!isAdmin} value={cfg.content_mix.max_share.archive} onChange={(e) => setCfg({ ...cfg, content_mix: { ...cfg.content_mix, max_share: { ...cfg.content_mix.max_share, archive: Number(e.target.value) } } })} /></div>
+              <div className="field"><label>לא יותר מ-X ברצף מאותו סוג</label><input className="input" style={{ width: 90 }} type="number" min="1" disabled={!isAdmin} value={cfg.content_mix.max_in_a_row} onChange={(e) => setCfg({ ...cfg, content_mix: { ...cfg.content_mix, max_in_a_row: Number(e.target.value) } })} /></div>
+              <div className="field"><label>חסימת כפילויות (ימים)</label><input className="input" style={{ width: 90 }} type="number" min="1" disabled={!isAdmin} value={cfg.content_mix.dedupe_days} onChange={(e) => setCfg({ ...cfg, content_mix: { ...cfg.content_mix, dedupe_days: Number(e.target.value) } })} /></div>
+            </div>
+            <p className="small muted">משבצת שאין לה פריט מאושר שמתאים לתמהיל נשארת ריקה. המערכת לא ממלאת מכסות בתוכן חלש. אותו אירוע מזווית דומה לא נוצר שוב בתוך מספר הימים שהוגדר.</p>
+          </>}
           <h2 style={{ fontSize: 14 }}>מקורות חינמיים ואיתור היסטורי</h2>
           <div className="row">
             {cfg.knesset_protocols && <>

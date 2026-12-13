@@ -36,24 +36,45 @@ export async function slots(hours = 6) {
   return out;
 }
 
-const PRIORITY: Record<string, number> = { breaking: 0, then_and_now: 1, promised_vs_done: 1, true_or_fake: 1, field_footage: 2, national_memory: 3, edition_vs_edition: 3, daily_summary: 4, archive: 5 };
+type Mix = { targets: Record<string, number>; max_share: Record<string, number>; max_in_a_row: number };
 
-/** Put approved items into the next free slots. Sending itself happens through the distribution channel once it is connected. */
+/**
+ * Put approved items into free slots following the content mix. A slot with no suitable approved item stays empty:
+ * nothing is published just to fill a quota. Sending happens through the distribution channel once it is connected.
+ */
 export async function fillSlots() {
+  const mix = await setting<Mix>("content_mix", 60_000);
   const free = await slots(6);
-  const { data: taken } = await sb.from("content_items").select("slot_at, format").not("slot_at", "is", null).gte("slot_at", new Date().toISOString());
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  const { data: taken } = await sb.from("content_items").select("slot_at, format, category").not("slot_at", "is", null).gte("slot_at", dayStart.toISOString()).order("slot_at");
   const used = new Set((taken ?? []).map((x) => `${x.format}|${new Date(x.slot_at!).toISOString().slice(0, 16)}`));
   const open = free.filter((s) => !used.has(`${s.format}|${s.at.toISOString().slice(0, 16)}`));
-  const { data: ready } = await sb.from("content_items").select("id, format, section, approved_at, created_at, title").eq("status", "approved").is("slot_at", null).limit(200);
-  const queue = (ready ?? []).sort((a, b) => (PRIORITY[a.section] ?? 9) - (PRIORITY[b.section] ?? 9) || new Date(a.approved_at ?? a.created_at).getTime() - new Date(b.approved_at ?? b.created_at).getTime());
+  const { data: ready } = await sb.from("content_items").select("id, format, category, approved_at, created_at, title").eq("status", "approved").is("slot_at", null).limit(300);
+  const queue = (ready ?? []).sort((a, b) => new Date(a.approved_at ?? a.created_at).getTime() - new Date(b.approved_at ?? b.created_at).getTime());
+  const counts: Record<string, number> = {};
+  const seq: string[] = [];
+  for (const t of taken ?? []) { const c = t.category ?? "news"; counts[c] = (counts[c] ?? 0) + 1; seq.push(c); }
   let n = 0;
-  for (const s of open) {
-    const i = queue.findIndex((c) => c.format === s.format);
-    if (i < 0) continue;
-    const [c] = queue.splice(i, 1);
+  for (const s of open.sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    const total = Object.values(counts).reduce((a, b) => a + b, 0) + 1;
+    const last = seq.slice(-(mix.max_in_a_row ?? 2));
+    const candidates = queue.filter((c) => c.format === s.format).filter((c) => {
+      const cat = c.category ?? "news";
+      const cap = mix.max_share?.[cat];
+      if (cap != null && ((counts[cat] ?? 0) + 1) / total * 100 > cap && total > 4) return false;
+      if (last.length >= (mix.max_in_a_row ?? 2) && last.every((x) => x === cat)) return false;
+      return true;
+    });
+    if (!candidates.length) continue; // stays empty – quality over quantity
+    // the category furthest below its target share goes first
+    const deficit = (cat: string) => (mix.targets?.[cat] ?? 0) / 100 - (counts[cat] ?? 0) / total;
+    candidates.sort((a, b) => deficit(b.category ?? "news") - deficit(a.category ?? "news"));
+    const c = candidates[0];
+    queue.splice(queue.indexOf(c), 1);
     const { error } = await sb.from("content_items").update({ slot_at: s.at.toISOString(), status: "scheduled", scheduled_at: s.at.toISOString() }).eq("id", c.id);
-    if (!error) n++;
+    if (error) continue;
+    const cat = c.category ?? "news"; counts[cat] = (counts[cat] ?? 0) + 1; seq.push(cat); n++;
   }
-  if (n) await log("slots_filled", "content_items", null, { title: `${n} פריטים שובצו ללוח הפרסום` });
+  if (n) await log("slots_filled", "content_items", null, { title: `${n} פריטים שובצו ללוח הפרסום לפי תמהיל התוכן` });
   return n;
 }

@@ -14,6 +14,7 @@ import { protocolsRound, odata, protocolText, parseProtocol } from "./knesset.js
 import { dataCardsRound } from "./cards.js";
 import { fillSlots } from "./publish.js";
 import { discoveryRound } from "./discovery.js";
+import { trialCheck } from "./trial.js";
 
 const REDIS_URL = process.env.REDIS_URL!;
 const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null, family: 0 });
@@ -46,6 +47,7 @@ async function park(job: Job, token: string | undefined, e: unknown) {
 }
 
 async function tick() {
+  await trialCheck().catch((e) => console.error("trial", e.message));
   const engine = await setting<any>("engine", 0);
   if (!engine?.enabled) return;
   try { await budgetCheck(0); } catch (e) { if (e instanceof BudgetError) return; throw e; }
