@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { sb } from "@/lib/supabase";
 import { Icon, Logo } from "./ui";
 import PushButton from "./Push";
+import KillSwitch, { KillBanner } from "./KillSwitch";
 
 export type Me = { id: string; email: string; full_name: string; role: string };
 const MeCtx = createContext<Me | null>(null);
@@ -89,7 +90,9 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             <button className="menu-btn" aria-label="תפריט" onClick={() => setOpen(true)}><Icon name="menu" /></button>
             <div><h1>{current.label}</h1><div className="sub">{current.sub}</div></div>
             {(me?.role === "admin" || me?.role === "reviewer") && <PushButton />}
+            {me?.role === "admin" && <KillSwitch />}
           </div>
+          <KillBanner />
           <div className="content" key={path}>{children}</div>
         </main>
       </div>

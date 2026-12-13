@@ -11,7 +11,10 @@ const toMin = (hhmm: string) => { const [h, m] = hhmm.split(":").map(Number); re
 
 /** Publishing slots for the next `hours`: day hours get day quotas, night hours night quotas; none during Shabbat/Yom Tov. */
 export async function slots(hours = 6) {
-  const plan = await setting<Plan>("publishing", 60_000);
+  const base = await setting<Plan>("publishing", 60_000);
+  const trial = await setting<any>("trial", 60_000);
+  const tp = await setting<any>("trial_publishing", 60_000);
+  const plan: Plan = trial?.status === "running" && tp ? { ...base, day: tp.day, night: tp.night } : base;
   const rest = await restWindows();
   const out: { at: Date; format: "message" | "video" }[] = [];
   const start = new Date(); start.setMinutes(0, 0, 0);

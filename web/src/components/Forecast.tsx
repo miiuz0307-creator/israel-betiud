@@ -18,17 +18,22 @@ export function useForecast() {
   const [d, setD] = useState<any>(null);
   useEffect(() => {
     (async () => {
-      const [{ data: st }, { data: sum }, { data: sp }] = await Promise.all([
+      const monthStart = new Date(); monthStart.setDate(1);
+      const [{ data: st }, { data: sum }, { data: sp }, { data: inf }] = await Promise.all([
         sb().from("settings").select("key, value").in("key", ["budget", "publishing"]),
         sb().rpc("cost_summary"),
         sb().rpc("ai_spend"),
+        sb().from("infra_usage").select("day, provider, service, usd").gte("day", monthStart.toISOString().slice(0, 10)),
       ]);
       const v = Object.fromEntries((st ?? []).map((r) => [r.key, r.value]));
       const b = v.budget as BudgetCfg, plan = v.publishing as Plan;
       if (!b || !plan || !sum) return;
       const spendRow = Array.isArray(sp) ? sp[0] : sp;
       const rate = b.usd_ils;
-      const infraUsd = b.infra.reduce((a, x) => a + Number(x.usd_month || 0), 0);
+      const estInfra = b.infra.reduce((a, x) => a + Number(x.usd_month || 0), 0);
+      const mdays = new Set((inf ?? []).map((x) => x.day)).size;
+      const measuredMtd = (inf ?? []).reduce((a, x) => a + Number(x.usd), 0);
+      const infraUsd = mdays >= 2 ? (measuredMtd / mdays) * sum.days_in_month : estInfra;
       const totalUsd = b.monthly_ils / rate;
       const aiMonthly = Math.max(0, totalUsd - infraUsd);
       const mtd = Number(spendRow?.month_usd ?? 0), today = Number(spendRow?.today_usd ?? 0);
@@ -47,7 +52,7 @@ export function useForecast() {
         b, rate, infraUsd, totalUsd, aiMonthly, mtd, today, aiProj, dailyCap, perDay, target, nMsg, nVid,
         perMsg: nMsg ? (Number(ai.text ?? 0) + share(nMsg)) / nMsg : null,
         perVid: nVid ? (Number(ai.video ?? 0) + share(nVid)) / nVid : null,
-        infraPerItem, forecastUsd: aiProj + infraUsd,
+        infraPerItem, forecastUsd: aiProj + infraUsd, infraMeasured: mdays >= 2, measuredMtd, mdays,
       });
     })();
   }, []);
@@ -68,8 +73,10 @@ export default function ForecastCard({ compact = false }: { compact?: boolean })
       </div>
       <div className="progress" style={{ margin: "8px 0 14px", height: 10 }}><div style={{ width: `${pct}%` }} /></div>
       <table><tbody>
-        {d.b.infra.map((x: any) => <tr key={x.name}><td>{x.name}</td><td className="ltr" style={{ textAlign: "left" }}>{f(Number(x.usd_month))}</td></tr>)}
-        <tr><td>בינה מלאכותית (צפי לפי 7 הימים האחרונים)</td><td className="ltr" style={{ textAlign: "left" }}>{f(d.aiProj)}</td></tr>
+        {d.infraMeasured
+          ? <tr><td>תשתית – נמדדה בפועל ({d.mdays} ימים, צפי לחודש)</td><td className="ltr" style={{ textAlign: "left" }}>{f(d.infraUsd)}</td></tr>
+          : d.b.infra.map((x: any) => <tr key={x.name}><td>{x.name} <span className="small muted">(הערכה)</span></td><td className="ltr" style={{ textAlign: "left" }}>{f(Number(x.usd_month))}</td></tr>)}
+        <tr><td>בינה מלאכותית – לפי השימוש שהספקים דיווחו (צפי לפי 7 הימים האחרונים)</td><td className="ltr" style={{ textAlign: "left" }}>{f(d.aiProj)}</td></tr>
         <tr><td style={{ fontWeight: 700 }}>סה"כ צפוי</td><td className="ltr" style={{ textAlign: "left", fontWeight: 700 }}>{f(d.forecastUsd)}</td></tr>
       </tbody></table>
       <div className="grid g4" style={{ marginTop: 14 }}>

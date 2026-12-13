@@ -82,6 +82,15 @@ export default function Approvals() {
     items.reload();
   }
 
+  const [fix, setFix] = useState<Record<string, string>>({});
+  async function correct(c: any, mode: "edit" | "delete") {
+    const n = note[c.id];
+    if (!n?.trim()) return alert("כתוב מה היה שגוי ומה תוקן");
+    if (mode === "delete" && !confirm("להסיר את הפרסום מכל הקבוצות ולפרסם הודעת תיקון?")) return;
+    const r = await fetch("/api/correct", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ contentId: c.id, mode, note: n, body: fix[c.id] }) });
+    const j = await r.json(); if (!r.ok) return alert(j.error);
+    items.reload();
+  }
   const pending = items.rows.filter((c) => c.status === "pending_review");
   const dataPending = pending.filter((c) => c.data_only);
   async function approveData() {
@@ -144,14 +153,22 @@ export default function Approvals() {
 
       <div className="card">
         <h2>תיקון והסרה של תכנים שאושרו או פורסמו</h2>
-        {live.length === 0 ? <Empty title="אין תכנים שאושרו" /> : (
-          <div className="table-wrap"><table><thead><tr><th>כותרת</th><th>סטטוס</th><th>אושר</th><th>הערת תיקון</th><th></th></tr></thead>
-            <tbody>{live.map((c) => (
-              <tr key={c.id}><td>{c.title}</td><td><Status s={c.status} /></td><td className="small muted">{fmtDate(c.approved_at)}</td>
-                <td><input className="input" placeholder="מה היה שגוי?" value={note[c.id] ?? ""} onChange={(e) => setNote({ ...note, [c.id]: e.target.value })} /></td>
-                <td>{canReview(me.role) && <button className="btn red sm" onClick={() => act(c, "retracted")}>הסר / תקן</button>}</td></tr>
-            ))}</tbody></table></div>
-        )}
+        <p className="small muted" style={{ marginTop: -6 }}>תיקון עורך את הפרסום בערוץ השליטה, ו-Groupush מעדכן את כל העותקים. הסרה מוחקת את הפרסום בכל מקום ומפרסמת הודעת תיקון קצרה.</p>
+        {live.length === 0 ? <Empty title="אין תכנים שאושרו" /> : live.map((c) => (
+          <div key={c.id} style={{ borderBottom: "1px solid var(--line)", padding: "10px 0" }}>
+            <div className="row" style={{ justifyContent: "space-between" }}><strong>{c.title}</strong><span className="row" style={{ gap: 6 }}><Status s={c.status} /><span className="small muted">{fmtDate(c.published_at ?? c.slot_at ?? c.approved_at)}</span></span></div>
+            {canReview(me.role) && (
+              <div className="grid" style={{ gap: 8, marginTop: 8 }}>
+                <input className="input" placeholder="מה היה שגוי? (חובה)" value={note[c.id] ?? ""} onChange={(e) => setNote({ ...note, [c.id]: e.target.value })} />
+                {c.status === "published" && <textarea className="input" placeholder="נוסח מתוקן (לא חובה – אם ריק, יתווסף רק סימון 'עודכן')" value={fix[c.id] ?? ""} onChange={(e) => setFix({ ...fix, [c.id]: e.target.value })} />}
+                <div className="row">
+                  {c.status === "published" && <button className="btn sm" onClick={() => correct(c, "edit")}>תקן בכל הקבוצות</button>}
+                  <button className="btn red sm" onClick={() => c.status === "published" ? correct(c, "delete") : act(c, "retracted")}>{c.status === "published" ? "הסר מכל הקבוצות" : "בטל פרסום"}</button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
       </div>
     </div>
   );

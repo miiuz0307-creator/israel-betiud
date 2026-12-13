@@ -1,5 +1,5 @@
 import * as webpush from "web-push";
-import { sb, setIntegration } from "./sb.js";
+import { sb, setIntegration, workerId } from "./sb.js";
 
 let ready = false;
 
@@ -42,4 +42,18 @@ export async function notify(title: string, body: string, url = "/approvals", ro
   }
   if (ok) await setIntegration("webpush", true);
   else if (fail) await setIntegration("webpush", false, fail);
+}
+
+/** Alert the admin about a fault or anomaly; the same key is sent at most once every few hours. */
+export async function alert(key: string, title: string, body: string, url = "/activity", everyHours = 3) {
+  try {
+    const { data } = await sb.from("settings").select("value").eq("key", "alert_state").single();
+    const st = (data?.value ?? {}) as Record<string, string>;
+    if (st[key] && Date.now() - new Date(st[key]).getTime() < everyHours * 3600_000) return;
+    st[key] = new Date().toISOString();
+    for (const k of Object.keys(st)) if (Date.now() - new Date(st[k]).getTime() > 48 * 3600_000) delete st[k];
+    await sb.from("settings").update({ value: st, updated_at: new Date().toISOString() }).eq("key", "alert_state");
+    await sb.from("activity_log").insert({ actor_id: workerId, action: "alert", entity: "system", entity_id: key, details: { title: `${title}: ${body}`.slice(0, 300) } });
+    await notify(`⚠️ ${title}`, body, url, ["admin"]);
+  } catch (e) { console.error("alert failed", (e as Error).message); }
 }

@@ -6,6 +6,7 @@ import { useMe } from "@/components/Shell";
 
 const WORKER_TESTED = ["ffmpeg", "webpush", "knesset"];
 const NOT_BUILT = ["r2", "push", "whatsapp"];
+const IN_CARD = ["telegram"];
 
 export default function Settings() {
   const me = useMe();
@@ -19,7 +20,7 @@ export default function Settings() {
   useEffect(() => {
     sb().from("settings").select("value").eq("key", "activity_hours").single().then(({ data }) => setHours(data?.value ?? null));
     sb().from("settings").select("value").eq("key", "engine").single().then(({ data }) => setEngine(data?.value ?? null));
-    sb().from("settings").select("key, value").in("key", ["publishing", "knesset_protocols", "discovery", "data_cards", "content_mix"]).then(({ data }) => setCfg(Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))));
+    sb().from("settings").select("key, value").in("key", ["publishing", "knesset_protocols", "discovery", "data_cards", "content_mix", "distribution", "trial", "trial_publishing"]).then(({ data }) => setCfg(Object.fromEntries((data ?? []).map((r) => [r.key, r.value]))));
   }, []);
 
   async function test(key: string) {
@@ -50,7 +51,9 @@ export default function Settings() {
               <td className="small muted">{fmtDate(i.last_tested_at)}</td>
               <td>{isAdmin && (
                 WORKER_TESTED.includes(i.key) ? <span className="small muted">נבדק אוטומטית בהפעלת שרת העיבוד</span>
-                : NOT_BUILT.includes(i.key) ? <span className="small muted">ייבנה בשלב הבא</span>
+                : IN_CARD.includes(i.key) ? <span className="small muted">נבדק בכרטיס ההפצה למטה</span>
+                : i.key === "push" ? <span className="small muted">נבדק בפרסום הראשון לקבוצת הניסוי</span>
+                : NOT_BUILT.includes(i.key) ? <span className="small muted">לא בשימוש כרגע</span>
                 : <button className="btn ghost sm" disabled={busy === i.key} onClick={() => test(i.key)}>{busy === i.key ? "בודק…" : "בדוק עכשיו"}</button>
               )}</td>
             </tr>
@@ -69,6 +72,35 @@ export default function Settings() {
           </div>
           {isAdmin && <button className="btn" onClick={async () => { const { error } = await sb().from("settings").update({ value: engine, updated_at: new Date().toISOString() }).eq("key", "engine"); if (error) alert(error.message); else { logActivity("settings_changed", "settings", "engine", { title: "הגדרות מנוע" }); alert("נשמר"); } }}>שמור</button>}
           <p className="small muted" style={{ marginBottom: 0 }}>תקרות התקציב נמצאות ב"מרכז עלויות AI". כל השוואה שהמנוע מוצא נכנסת למרכז האישורים, ושום דבר לא מתפרסם בלי אישור אנושי.</p>
+        </div>
+      )}
+
+      {cfg.distribution && (
+        <div className="card">
+          <h2>הפצה – Groupush דרך טלגרם</h2>
+          <p className="small muted" style={{ marginTop: -6 }}>המערכת מפרסמת לערוץ טלגרם פרטי (ערוץ השליטה), ו-Groupush מעתיק משם לקבוצת הניסוי. כל פרסום כולל קישור למקור, ופרסום בלי מקור נחסם.</p>
+          <div className="row">
+            <div className="field"><label>מזהה ערוץ השליטה (למשל ‎-100…)</label><input className="input ltr" disabled={!isAdmin} value={cfg.distribution.control_chat_id ?? ""} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, control_chat_id: e.target.value.trim() || null } })} /></div>
+            <div className="field"><label>שם קבוצת הניסוי</label><input className="input" disabled={!isAdmin} value={cfg.distribution.test_group_name ?? ""} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, test_group_name: e.target.value } })} /></div>
+            <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={cfg.distribution.enabled} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, enabled: e.target.checked } })} /> הפצה פעילה</label>
+            {isAdmin && <button className="btn ghost sm" onClick={async () => {
+              const r = await fetch("/api/telegram", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: cfg.distribution.control_chat_id }) });
+              const j = await r.json(); alert(r.ok ? `החיבור תקין ✅${j.title ? ` – נשלחה הודעת בדיקה לערוץ "${j.title}"` : ` – הבוט @${j.bot}`}` : j.error); integ.reload();
+            }}>בדוק חיבור ושלח הודעת בדיקה</button>}
+          </div>
+          {cfg.trial && cfg.trial_publishing && (
+            <div className="row">
+              <div className="field"><label>תקרת הוצאות לניסוי (₪)</label><input className="input" style={{ width: 110 }} type="number" min="0" disabled={!isAdmin || cfg.trial.status === "running"} value={cfg.trial.max_ils} onChange={(e) => setCfg({ ...cfg, trial: { ...cfg.trial, max_ils: Number(e.target.value) } })} /></div>
+              {(["day", "night"] as const).map((k) => (["messages", "videos"] as const).map((f) => (
+                <div className="field" key={k + f}><label>ניסוי · {k === "day" ? "יום" : "לילה"} · {f === "messages" ? "הודעות" : "סרטונים"} לשעה</label>
+                  <input className="input" style={{ width: 80 }} type="number" min="0" disabled={!isAdmin} value={cfg.trial_publishing[k][f]} onChange={(e) => setCfg({ ...cfg, trial_publishing: { ...cfg.trial_publishing, [k]: { ...cfg.trial_publishing[k], [f]: Number(e.target.value) } } })} /></div>
+              )))}
+            </div>
+          )}
+          {isAdmin && <button className="btn" onClick={async () => {
+            for (const k of ["distribution", "trial", "trial_publishing"]) { const { error } = await sb().from("settings").update({ value: cfg[k], updated_at: new Date().toISOString() }).eq("key", k); if (error) return alert(error.message); }
+            logActivity("settings_changed", "settings", "distribution", { title: "הגדרות הפצה וניסוי" }); alert("נשמר");
+          }}>שמור</button>}
         </div>
       )}
 
@@ -108,7 +140,7 @@ export default function Settings() {
             {cfg.discovery && <div className="field"><label>חיפושי יוטיוב היסטוריים ביום (חינם עד 100)</label><input className="input" style={{ width: 90 }} type="number" min="0" max="90" disabled={!isAdmin} value={cfg.discovery.max_searches_per_day} onChange={(e) => setCfg({ ...cfg, discovery: { ...cfg.discovery, max_searches_per_day: Number(e.target.value) } })} /></div>}
           </div>
           {isAdmin && <button className="btn" onClick={async () => {
-            for (const k of Object.keys(cfg)) { const { error } = await sb().from("settings").update({ value: cfg[k], updated_at: new Date().toISOString() }).eq("key", k); if (error) return alert(error.message); }
+            for (const k of Object.keys(cfg).filter((x) => !["distribution", "trial", "trial_publishing"].includes(x))) { const { error } = await sb().from("settings").update({ value: cfg[k], updated_at: new Date().toISOString() }).eq("key", k); if (error) return alert(error.message); }
             logActivity("settings_changed", "settings", "publishing", { title: "קצב פרסום ומקורות" }); alert("נשמר");
           }}>שמור</button>}
         </div>

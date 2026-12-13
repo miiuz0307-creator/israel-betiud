@@ -15,6 +15,8 @@ import { dataCardsRound } from "./cards.js";
 import { fillSlots } from "./publish.js";
 import { discoveryRound } from "./discovery.js";
 import { trialCheck } from "./trial.js";
+import { publishDue, correctPublished } from "./distribute.js";
+import { alert } from "./notify.js";
 
 const REDIS_URL = process.env.REDIS_URL!;
 const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null, family: 0 });
@@ -49,7 +51,7 @@ async function park(job: Job, token: string | undefined, e: unknown) {
 async function tick() {
   await trialCheck().catch((e) => console.error("trial", e.message));
   const engine = await setting<any>("engine", 0);
-  if (!engine?.enabled) return;
+  if (!engine?.enabled || (await setting<any>("kill_switch", 0))?.active) return;
   try { await budgetCheck(0); } catch (e) { if (e instanceof BudgetError) return; throw e; }
   const st = await setting<any>("engine_state", 0);
   if (st?.paused_reason) { await saveSetting("engine_state", { ...st, paused_reason: null }); await log("engine_resumed", "settings", "engine_state", { title: "התקציב התפנה – המנוע חזר לפעול" }); }
@@ -103,6 +105,23 @@ async function probeOfficial() {
   await log("probe", "worker", null, { title: "בדיקת מקורות רשמיים", ...out });
 }
 
+/** Anomaly checks: unusual AI spend, stuck publishing, failed sources, growing approval queue. */
+async function anomalyCheck() {
+  const c = await caps();
+  const hour = new Date(Date.now() - 3600_000).toISOString();
+  const { data: last } = await sb.from("ai_usage").select("cost_usd").gte("created_at", hour);
+  const lastHour = (last ?? []).reduce((a, r) => a + Number(r.cost_usd ?? 0), 0);
+  if (lastHour > Math.max(0.5, c.daily * 0.4)) await alert("ai-spike", "חריגה בהוצאות AI", `בשעה האחרונה: ₪${(lastHour * c.usdIls).toFixed(2)} (תקרה יומית ₪${(c.daily * c.usdIls).toFixed(1)})`, "/costs");
+  const { count: overdue } = await sb.from("content_items").select("*", { count: "exact", head: true }).eq("status", "scheduled").lt("slot_at", new Date(Date.now() - 15 * 60_000).toISOString());
+  const d = await setting<any>("distribution", 0);
+  const k = await setting<any>("kill_switch", 0);
+  if ((overdue ?? 0) > 0 && d?.enabled && !k?.active && !(await restNow()).rest) await alert("pub-stuck", "פרסום מתעכב", `${overdue} פריטים עברו את מועד הפרסום ולא יצאו`, "/");
+  const { data: bad } = await sb.from("sources").select("name, last_error").eq("active", true).not("last_error", "is", null).limit(3);
+  if (bad?.length) await alert("sources", "תקלה בסריקת מקורות", bad.map((b) => `${b.name}: ${b.last_error}`).join(" | ").slice(0, 200), "/sources", 12);
+  const { count: pending } = await sb.from("content_items").select("*", { count: "exact", head: true }).eq("status", "pending_review");
+  if ((pending ?? 0) > 40) await alert("queue", "הרבה פריטים ממתינים לאישור", `${pending} פריטים בתור האישורים`, "/approvals", 6);
+}
+
 async function main() {
   await login();
   const ver = await ffmpegVersion();
@@ -115,6 +134,7 @@ async function main() {
     try {
       if (job.name === "ingest") return await processIngest(job, (id) => enqueueAnalyze(id, 2));
       if (job.name === "analyze") return await analyzeMedia(job.data.mediaId, enqueueRender);
+      if (job.name === "correct") return await correctPublished(job.data.contentId, job.data.mode, job.data.note);
       if (job.name === "push_test") return await notify("ההתראות פעילות ✅", "מכשיר זה יקבל התראה בכל פעם שסרטון מוכן לאישור.", "/", [], job.data.userId);
       throw new Error(`unknown job ${job.name}`);
     } catch (e) { return park(job, token, e); }
@@ -124,7 +144,7 @@ async function main() {
 
   const gated = async (fn: () => Promise<unknown>) => {
     const engine = await setting<any>("engine", 0);
-    if (!engine?.enabled) return;
+    if (!engine?.enabled || (await setting<any>("kill_switch", 0))?.active) return;
     try { await fn(); } catch (e) { if (!(e instanceof BudgetError || e instanceof MissingKeyError)) throw e; }
   };
   const engine = new Worker("engine", async (job) => {
@@ -134,10 +154,15 @@ async function main() {
     if (job.name === "cards") return gated(() => dataCardsRound());
     if (job.name === "discovery") return gated(() => discoveryRound(enqueueAnalyze));
     if (job.name === "slots") return fillSlots();
+    if (job.name === "publish") return publishDue();
+    if (job.name === "anomaly") return anomalyCheck();
     if (job.name === "probe") return probeOfficial();
   }, { connection, concurrency: 1 });
 
-  for (const w of [media, render, engine]) w.on("failed", (j, e) => console.error(w.name, "failed", j?.id, e.message));
+  for (const w of [media, render, engine]) w.on("failed", (j, e) => {
+    console.error(w.name, "failed", j?.id, e.message);
+    if (j && e.name !== "DelayedError" && j.attemptsMade >= (j.opts.attempts ?? 1)) alert(`job-${j.name}`, `משימה נכשלה: ${j.name}`, e.message.slice(0, 200));
+  });
   await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
   await engineQ.upsertJobScheduler("knesset", { every: 3600_000 }, { name: "knesset" });
   await engineQ.add("knesset", {}, { jobId: `knesset-boot-${Date.now()}`, removeOnComplete: true, removeOnFail: 20 });
@@ -145,6 +170,8 @@ async function main() {
   await engineQ.upsertJobScheduler("cards", { every: 60 * 60_000 }, { name: "cards" });
   await engineQ.upsertJobScheduler("discovery", { every: 2 * 3600_000 }, { name: "discovery" });
   await engineQ.upsertJobScheduler("slots", { every: 5 * 60_000 }, { name: "slots" });
+  await engineQ.upsertJobScheduler("publish", { every: 60_000 }, { name: "publish" });
+  await engineQ.upsertJobScheduler("anomaly", { every: 15 * 60_000 }, { name: "anomaly" });
   await engineQ.add("probe", {}, { jobId: "probe-official-1", removeOnComplete: true, removeOnFail: 5, delay: 120_000 });
 
   // Shabbat / Yom Tov: pause everything, resume after havdalah
@@ -166,6 +193,24 @@ async function main() {
   await checkRest();
   setInterval(checkRest, 60_000);
 
+  // emergency stop from the app: pause everything within seconds
+  let killed = false;
+  setInterval(async () => {
+    try {
+      const k = await setting<any>("kill_switch", 0);
+      if (k?.active && !killed) {
+        killed = true;
+        await Promise.all([media.pause(), render.pause()]);
+        await log("kill_switch", "worker", null, { title: "עצירה מיידית הופעלה – כל העיבוד והפרסום נעצרו" });
+        await notify("⏹ המערכת נעצרה", "עצירה מיידית הופעלה מהאפליקציה. שום דבר לא מתפרסם עד לחידוש.", "/", ["admin"]);
+      } else if (!k?.active && killed) {
+        killed = false;
+        if (!resting) { media.resume(); render.resume(); }
+        await log("kill_switch_off", "worker", null, { title: "הפעילות חודשה" });
+      }
+    } catch { /* ignore */ }
+  }, 10_000);
+
   // budget alert at threshold (once a day)
   setInterval(async () => {
     try {
@@ -180,6 +225,9 @@ async function main() {
     } catch { /* ignore */ }
   }, 10 * 60_000);
 
+  const prevBoot = await setting<any>("worker_boot", 0);
+  if (prevBoot?.at && Date.now() - new Date(prevBoot.at).getTime() < 20 * 60_000 && (prevBoot.count ?? 0) >= 2) await alert("crashloop", "שרת העיבוד מופעל מחדש שוב ושוב", "ייתכן שיש תקלה חוזרת. בדוק את לוג הפעילות.");
+  await saveSetting("worker_boot", { at: new Date().toISOString(), count: prevBoot?.at && Date.now() - new Date(prevBoot.at).getTime() < 20 * 60_000 ? (prevBoot.count ?? 0) + 1 : 1 });
   await sb.from("activity_log").insert({ actor_id: workerId, action: "worker_started", entity: "worker", details: { title: ver } });
   console.log("worker ready:", ver);
 

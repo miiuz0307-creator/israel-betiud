@@ -38,6 +38,10 @@ export async function log(action: string, entity: string | null, entityId: strin
 }
 
 export async function setIntegration(key: string, ok: boolean, err?: string) {
+  if (!ok) {
+    const { data: prev } = await sb.from("integrations").select("display_name, status").eq("key", key).single();
+    if (prev?.status !== "failed") { const { alert } = await import("./notify.js"); await alert(`integration-${key}`, `תקלה בחיבור: ${prev?.display_name ?? key}`, (err ?? "").slice(0, 200), "/settings"); }
+  }
   await sb.from("integrations").update({
     status: ok ? "tested_ok" : "failed", last_tested_at: new Date().toISOString(), last_error: ok ? null : (err ?? "").slice(0, 500),
   }).eq("key", key);

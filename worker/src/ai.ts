@@ -50,6 +50,25 @@ export async function budgetCheck(estimateUsd = 0) {
   const ils = (u: number) => `₪${(u * c.usdIls).toFixed(1)}`;
   if (c.spend.today + estimateUsd > c.daily) throw new BudgetError(`תקרה יומית: הוצאו ${ils(c.spend.today)} מתוך ${ils(c.daily)} היום`);
   if (c.spend.month + estimateUsd > c.aiMonthly) throw new BudgetError(`תקרה חודשית ל-AI: הוצאו ${ils(c.spend.month)} מתוך ${ils(c.aiMonthly)}`);
+  const t = await setting<any>("trial", 15_000);
+  if (t?.status === "running" && t.max_ils) {
+    const spent = await trialSpendUsd(t.started_at);
+    if (spent + estimateUsd > t.max_ils / c.usdIls) throw new BudgetError(`תקרת הניסוי: הוצאו ₪${(spent * c.usdIls).toFixed(1)} מתוך ₪${t.max_ils}`);
+  }
+}
+
+/** Everything the trial has cost so far: AI as billed per call + measured infrastructure (estimate only for days not yet measured). */
+export async function trialSpendUsd(startedAt: string) {
+  const { data: ai } = await sb.from("ai_usage").select("cost_usd").gte("created_at", startedAt);
+  const aiUsd = (ai ?? []).reduce((a, r) => a + Number(r.cost_usd ?? 0), 0);
+  const startDay = startedAt.slice(0, 10);
+  const { data: infra } = await sb.from("infra_usage").select("day, usd").gte("day", startDay);
+  const measured = (infra ?? []).reduce((a, r) => a + Number(r.usd), 0);
+  const measuredDays = new Set((infra ?? []).map((r) => r.day)).size;
+  const days = Math.max(0, (Date.now() - new Date(startedAt).getTime()) / 86400_000);
+  const b = await setting<Budget>("budget", 60_000);
+  const perDay = (b?.infra ?? []).reduce((a, x) => a + Number(x.usd_month || 0), 0) / 30;
+  return aiUsd + measured + Math.max(0, days - measuredDays) * perDay;
 }
 
 async function tokenCost(model: string, inTok: number, outTok: number) {
