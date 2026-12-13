@@ -19,7 +19,9 @@ const t = (s: number) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = (s % 60).toFixed(2).padStart(5, "0");
   return `${h}:${String(m).padStart(2, "0")}:${sec}`;
 };
-const esc = (s: string) => s.replace(/[{}]/g, (c) => (c === "{" ? "(" : ")")).replace(/\\/g, "/").replace(/\r?\n/g, "\\N");
+// RLM at both ends of every line keeps Hebrew lines right-to-left even when they start or end with numbers or brackets
+const RLM = "\u200F";
+const esc = (s: string) => s.replace(/[{}]/g, (c) => (c === "{" ? "(" : ")")).replace(/\\/g, "/").split(/\r?\n/).map((l) => `${RLM}${l}${RLM}`).join("\\N");
 
 function assDoc(W: number, H: number, vertical: boolean, events: string[]) {
   const base = Math.round(H / (vertical ? 30 : 22));

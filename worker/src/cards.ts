@@ -11,7 +11,7 @@ import { createContent } from "./content.js";
 
 const NAVY = "0x0b1f3a";
 const fmt = (d: string) => new Date(d).toLocaleDateString("he-IL", { timeZone: "Asia/Jerusalem" });
-const esc = (s: string) => s.replace(/[{}]/g, "").replace(/\\/g, "/").replace(/\r?\n/g, " ");
+const esc = (s: string) => `\u200F${s.replace(/[{}]/g, "").replace(/\\/g, "/").replace(/\r?\n/g, " ")}\u200F`;
 const t = (s: number) => `0:${String(Math.floor(s / 60)).padStart(2, "0")}:${(s % 60).toFixed(2).padStart(5, "0")}`;
 const SUBSTANTIVE = /הצעת חוק|אי-?\s?אמון/;
 const FINAL = /שלישית|אי-?\s?אמון/;
