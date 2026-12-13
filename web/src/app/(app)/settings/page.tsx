@@ -77,13 +77,13 @@ export default function Settings() {
 
       {cfg.distribution && (
         <div className="card">
-          <h2>הפצה – Groupush דרך טלגרם</h2>
-          <p className="small muted" style={{ marginTop: -6 }}>המערכת מפרסמת לערוץ טלגרם פרטי (ערוץ השליטה), ו-Groupush מעתיק משם לקבוצת הניסוי. כל פרסום כולל קישור למקור, ופרסום בלי מקור נחסם.</p>
+          <h2>הפצה דרך Groupush</h2>
+          <p className="small muted" style={{ marginTop: -6 }}>המערכת מפרסמת לקבוצת השליטה ({cfg.distribution.channel === "whatsapp" ? "וואטסאפ" : "טלגרם"}{cfg.distribution.control_title ? `: ${cfg.distribution.control_title}` : ""}), ו-Groupush מעתיק משם לקבוצות ההפצה. את הקבוצה בוחרים במסך "ניהול קבוצות". כל פרסום כולל קישור למקור, ופרסום בלי מקור נחסם.</p>
           <div className="row">
-            <div className="field"><label>מזהה ערוץ השליטה (למשל ‎-100…)</label><input className="input ltr" disabled={!isAdmin} value={cfg.distribution.control_chat_id ?? ""} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, control_chat_id: e.target.value.trim() || null } })} /></div>
+            {cfg.distribution.channel === "telegram" && <div className="field"><label>מזהה ערוץ השליטה בטלגרם</label><input className="input ltr" disabled={!isAdmin} value={cfg.distribution.control_chat_id ?? ""} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, control_chat_id: e.target.value.trim() || null } })} /></div>}
             <div className="field"><label>שם קבוצת הניסוי</label><input className="input" disabled={!isAdmin} value={cfg.distribution.test_group_name ?? ""} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, test_group_name: e.target.value } })} /></div>
             <label className="row" style={{ gap: 6 }}><input type="checkbox" disabled={!isAdmin} checked={cfg.distribution.enabled} onChange={(e) => setCfg({ ...cfg, distribution: { ...cfg.distribution, enabled: e.target.checked } })} /> הפצה פעילה</label>
-            {isAdmin && <button className="btn ghost sm" onClick={async () => {
+            {isAdmin && cfg.distribution.channel === "telegram" && <button className="btn ghost sm" onClick={async () => {
               const r = await fetch("/api/telegram", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId: cfg.distribution.control_chat_id }) });
               const j = await r.json(); alert(r.ok ? `החיבור תקין ✅${j.title ? ` – נשלחה הודעת בדיקה לערוץ "${j.title}"` : ` – הבוט @${j.bot}`}` : j.error); integ.reload();
             }}>בדוק חיבור ושלח הודעת בדיקה</button>}

@@ -7,8 +7,9 @@ import { downloadMedia } from "./ingest.js";
 import { sendText, sendVideo, editText, editCaption, deleteMsg, TgError } from "./telegram.js";
 import { MissingKeyError } from "./ai.js";
 import { restNow } from "./shabbat.js";
+import { waSendText, waSendVideo, waEdit, waDelete, waReady } from "./wa.js";
 
-type Dist = { enabled: boolean; channel: "telegram"; control_chat_id: string | null; control_title?: string | null };
+type Dist = { enabled: boolean; channel: "telegram" | "whatsapp"; control_chat_id: string | null; control_title?: string | null; control_jid?: string | null };
 
 /** Every publication carries a link to its source; without one it is not published. */
 async function sourceLinks(contentId: string) {
@@ -23,20 +24,37 @@ function withSources(text: string, links: string[]) {
   return missing.length ? `${text}\n\n🔗 מקור: ${missing.join("\n")}` : text;
 }
 
-async function controlGroupId(d: Dist) {
-  const { data } = await sb.from("distribution_groups").select("id").eq("platform", "telegram").eq("external_id", d.control_chat_id!).maybeSingle();
-  if (data) { await sb.from("distribution_groups").update({ mode: "control" }).eq("id", data.id); return data.id as string; }
-  const { data: g } = await sb.from("distribution_groups").insert({ platform: "telegram", external_id: d.control_chat_id, name: d.control_title ?? "ערוץ השליטה של Groupush", active: true, mode: "control" }).select("id").single();
+async function groupRow(platform: "telegram" | "whatsapp", chat: string, name: string, mode: string) {
+  const { data } = await sb.from("distribution_groups").select("id").eq("platform", platform).eq("external_id", chat).maybeSingle();
+  if (data) { await sb.from("distribution_groups").update({ mode }).eq("id", data.id); return data.id as string; }
+  const { data: g } = await sb.from("distribution_groups").insert({ platform, external_id: chat, name, active: true, mode }).select("id").single();
   return g!.id as string;
 }
 
-/** Where a publication goes: the Groupush control channel (copied onward by Groupush) + Telegram chats the bot posts to directly. */
+type Target = { id: string; chat: string; name: string; platform: "telegram" | "whatsapp" };
+
+/** Where a publication goes: the Groupush control group/channel (copied onward by Groupush) + Telegram chats the bot posts to directly. */
 async function targets(d: Dist) {
-  const out: { id: string; chat: string; name: string }[] = [];
-  if (d.control_chat_id) out.push({ id: await controlGroupId(d), chat: d.control_chat_id, name: "ערוץ השליטה" });
+  const out: Target[] = [];
+  if (d.channel === "whatsapp" && d.control_jid) out.push({ id: await groupRow("whatsapp", d.control_jid, d.control_title ?? "קבוצת השליטה של Groupush", "control"), chat: d.control_jid, name: "קבוצת השליטה", platform: "whatsapp" });
+  if (d.channel === "telegram" && d.control_chat_id) out.push({ id: await groupRow("telegram", d.control_chat_id, d.control_title ?? "ערוץ השליטה של Groupush", "control"), chat: d.control_chat_id, name: "ערוץ השליטה", platform: "telegram" });
   const { data } = await sb.from("distribution_groups").select("id, external_id, name").eq("platform", "telegram").eq("mode", "telegram_direct").eq("active", true);
-  for (const g of data ?? []) if (g.external_id && g.external_id !== d.control_chat_id) out.push({ id: g.id, chat: g.external_id, name: g.name });
+  for (const g of data ?? []) if (g.external_id && g.external_id !== d.control_chat_id) out.push({ id: g.id, chat: g.external_id, name: g.name, platform: "telegram" });
   return out;
+}
+
+async function sendTo(t: Target, body: string, title: string, link: string, videoFile: string | null) {
+  const ids: Record<string, unknown> = {};
+  const fits = body.length <= 1000;
+  if (t.platform === "whatsapp") {
+    if (!waReady()) throw new Error("מספר הוואטסאפ של המערכת לא מחובר");
+    if (videoFile) { ids.video = await waSendVideo(t.chat, videoFile, fits ? body : `${title}\n\n🔗 מקור: ${link}`); if (!fits) ids.text = await waSendText(t.chat, body); }
+    else ids.text = await waSendText(t.chat, body);
+  } else {
+    if (videoFile) { ids.video = await sendVideo(t.chat, videoFile, fits ? body : `${title}\n\n🔗 מקור: ${link}`); if (!fits) ids.text = await sendText(t.chat, body, ids.video as number); }
+    else ids.text = await sendText(t.chat, body);
+  }
+  return ids;
 }
 
 /** Publish items whose slot has arrived (or one item right now) to every target. */
@@ -73,20 +91,15 @@ export async function publishDue(onlyId?: string) {
       for (const t of tg) {
         const { data: done } = await sb.from("distributions").select("status, attempts").eq("content_id", c.id).eq("group_id", t.id).eq("kind", "original").maybeSingle();
         if (done?.status === "sent") { okCount++; continue; }
-        const ids: Record<string, number> = {};
         try {
-          if (videoFile) {
-            const fits = body.length <= 1000;
-            ids.video = await sendVideo(t.chat, videoFile, fits ? body : `${c.title}\n\n🔗 מקור: ${links[0]}`);
-            if (!fits) ids.text = await sendText(t.chat, body, ids.video);
-          } else ids.text = await sendText(t.chat, body);
+          const ids = await sendTo(t, body, c.title, links[0], videoFile);
           await sb.from("distributions").upsert({ content_id: c.id, group_id: t.id, status: "sent", sent_at: new Date().toISOString(), external_ids: ids, kind: "original", slot: "main", attempts: (done?.attempts ?? 0) + 1, error: null }, { onConflict: "content_id,group_id,kind,slot" });
           okCount++;
         } catch (e) {
           if (e instanceof MissingKeyError) throw e;
           const msg = (e as Error).message;
           await sb.from("distributions").upsert({ content_id: c.id, group_id: t.id, status: "failed", error: msg, kind: "original", slot: "main", attempts: (done?.attempts ?? 0) + 1 }, { onConflict: "content_id,group_id,kind,slot" });
-          await setIntegration("telegram", false, msg);
+          await setIntegration(t.platform === "whatsapp" ? "wa_sender" : "telegram", false, msg);
           await alert(`pubfail-${c.id}-${t.id}`, "תקלה בפרסום", `${t.name}: ${msg}`.slice(0, 200), `/item/${c.id}`);
         }
       }
@@ -94,7 +107,6 @@ export async function publishDue(onlyId?: string) {
         const now = new Date().toISOString();
         await sb.from("content_items").update({ status: "published", published_at: now }).eq("id", c.id);
         await log("published", "content_items", c.id, { title: c.title, targets: okCount });
-        await setIntegration("telegram", true);
         n++;
       }
     } catch (e) {
@@ -112,13 +124,27 @@ export async function publishDue(onlyId?: string) {
 export async function correctPublished(contentId: string, mode: "edit" | "delete", note: string) {
   const d = await setting<Dist>("distribution", 0);
   const { data: c } = await sb.from("content_items").select("*").eq("id", contentId).single();
-  const { data: rows } = await sb.from("distributions").select("*, distribution_groups(external_id)").eq("content_id", contentId).eq("kind", "original").eq("status", "sent");
+  const { data: rows } = await sb.from("distributions").select("*, distribution_groups(external_id, platform)").eq("content_id", contentId).eq("kind", "original").eq("status", "sent");
   if (!c || !d) return;
   const links = await sourceLinks(contentId);
   for (const r of (rows ?? []) as any[]) {
-    const ids = r.external_ids as Record<string, number>;
+    const ids = r.external_ids as Record<string, any>;
     const chat = r.distribution_groups?.external_id as string;
     if (!chat) continue;
+    if (r.distribution_groups?.platform === "whatsapp") {
+      try {
+        if (mode === "edit") {
+          const text = withSources(`✏️ עודכן: ${note}\n\n${c.body ?? c.title}`, links);
+          if (ids.text) await waEdit(chat, ids.text, text);
+          else if (ids.video) await waEdit(chat, ids.video, text.slice(0, 1000));
+        } else {
+          for (const k of Object.values(ids)) await waDelete(chat, k);
+          const notice = await waSendText(chat, `🔁 תיקון: פרסום קודם בנושא "${c.title}" הוסר.\n${note}`);
+          await sb.from("distributions").insert({ content_id: contentId, group_id: r.group_id, status: "sent", sent_at: new Date().toISOString(), external_ids: { text: notice }, kind: "correction", slot: notice?.id ?? String(Date.now()) });
+        }
+      } catch (e) { await alert(`correct-${contentId}`, "התיקון לא בוצע", `${c.title}: ${(e as Error).message}`.slice(0, 200), `/item/${contentId}`); throw e; }
+      continue;
+    }
     try {
       if (mode === "edit") {
         const text = withSources(`✏️ עודכן: ${note}\n\n${c.body ?? c.title}`, links);

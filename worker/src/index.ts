@@ -198,6 +198,10 @@ async function main() {
   await checkRest();
   setInterval(checkRest, 60_000);
 
+  // the system's WhatsApp number: resume saved session / act on link requests from the admin
+  const { waSupervisor } = await import("./wa.js");
+  setInterval(() => { waSupervisor().catch((e) => console.error("wa", e.message)); }, 4_000);
+
   // chats the publishing bot was added to → shown in the admin so nobody has to copy ids
   const { pollChats } = await import("./telegram.js");
   let tgOffset = Number((await setting<any>("tg_offset", 0))?.offset ?? 0);

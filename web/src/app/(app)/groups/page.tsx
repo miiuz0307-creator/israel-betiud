@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { sb, logActivity } from "@/lib/supabase";
 import { Empty, useRows } from "@/components/ui";
 import { useMe, canEdit } from "@/components/Shell";
+import WaLink from "@/components/WaLink";
 
 export default function Groups() {
   const me = useMe();
@@ -42,8 +43,9 @@ export default function Groups() {
         <div className="card stat"><div className="label">וואטסאפ</div><div className="value">{list.rows.filter((g) => g.platform === "whatsapp").length}</div></div>
         <div className="card stat"><div className="label">טלגרם</div><div className="value">{list.rows.filter((g) => g.platform === "telegram").length}</div></div>
       </div>
+      <WaLink isAdmin={me.role === "admin"} />
       <div className="card">
-        <h2>צ'אטים שבוט הפרסום צורף אליהם</h2>
+        <h2>טלגרם – צ'אטים שבוט הפרסום צורף אליהם</h2>
         <p className="small muted" style={{ marginTop: -6 }}>כל ערוץ או קבוצה שמוסיפים אליהם את הבוט מופיעים כאן לבד תוך כחצי דקה. אין צורך להעתיק מזהים.</p>
         {chats.rows.length === 0 ? <Empty title="הבוט עדיין לא צורף לאף ערוץ או קבוצה" text="הוסף את הבוט כמנהל בערוץ השליטה או בקבוצה, והם יופיעו כאן." /> : (
           <div className="table-wrap"><table><thead><tr><th>שם</th><th>סוג</th><th>מצב הבוט</th><th></th></tr></thead>
