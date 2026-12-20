@@ -10,7 +10,7 @@ export default function Newsroom() {
   const me = useMe();
   const [filter, setFilter] = useState("all");
   const items = useRows<any>("content_items", (q) => {
-    q = q.order("created_at", { ascending: false }).limit(100);
+    q = q.eq("brand", "israel_betiud").order("created_at", { ascending: false }).limit(100);
     return filter === "all" ? q : q.eq("status", filter);
   }, [filter]);
   const media = useRows<any>("media_items", (q) => q.eq("status", "ready").order("created_at", { ascending: false }).limit(100));

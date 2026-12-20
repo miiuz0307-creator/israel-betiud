@@ -66,8 +66,8 @@ export async function publishDue(onlyId?: string) {
   if ((await restNow()).rest) { if (onlyId) await alert(`rest-${onlyId}`, "הפרסום המיידי ממתין", "שבת / חג – יפורסם במוצאי שבת או החג", "/"); return 0; }
   const tg = await targets(d);
   if (!tg.length) { await alert("no-targets", "אין יעד להפצה", "לא הוגדר ערוץ שליטה ולא קבוצת טלגרם ישירה", "/groups"); return 0; }
-  let q = sb.from("content_items").select("*").eq("status", "scheduled").lte("slot_at", new Date().toISOString()).order("slot_at").limit(5);
-  if (onlyId) q = sb.from("content_items").select("*").eq("id", onlyId).in("status", ["scheduled", "approved"]).limit(1);
+  let q = sb.from("content_items").select("*").eq("status", "scheduled").eq("brand", "israel_betiud").lte("slot_at", new Date().toISOString()).order("slot_at").limit(5);
+  if (onlyId) q = sb.from("content_items").select("*").eq("id", onlyId).eq("brand", "israel_betiud").in("status", ["scheduled", "approved"]).limit(1);
   const { data: due } = await q;
   let n = 0;
   for (const c of due ?? []) {

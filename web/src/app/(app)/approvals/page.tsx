@@ -59,7 +59,7 @@ export function Outputs({ c }: { c: any }) {
 
 export default function Approvals() {
   const me = useMe();
-  const items = useRows<any>("content_items", (q) => q.select("*, comparisons(relation, confidence, explanation, context_check)").in("status", ["pending_review", "approved", "scheduled", "published"]).order("created_at", { ascending: true }).limit(200));
+  const items = useRows<any>("content_items", (q) => q.select("*, comparisons(relation, confidence, explanation, context_check)").eq("brand", "israel_betiud").in("status", ["pending_review", "approved", "scheduled", "published"]).order("created_at", { ascending: true }).limit(200));
   const srcs = useRows<any>("content_sources", (q) => q.select(SRC_SELECT));
   const [note, setNote] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);

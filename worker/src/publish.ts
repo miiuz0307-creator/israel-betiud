@@ -49,10 +49,10 @@ export async function fillSlots() {
   const mix = await setting<Mix>("content_mix", 60_000);
   const free = await slots(6);
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
-  const { data: taken } = await sb.from("content_items").select("slot_at, format, category").not("slot_at", "is", null).gte("slot_at", dayStart.toISOString()).order("slot_at");
+  const { data: taken } = await sb.from("content_items").select("slot_at, format, category").eq("brand", "israel_betiud").not("slot_at", "is", null).gte("slot_at", dayStart.toISOString()).order("slot_at");
   const used = new Set((taken ?? []).map((x) => `${x.format}|${new Date(x.slot_at!).toISOString().slice(0, 16)}`));
   const open = free.filter((s) => !used.has(`${s.format}|${s.at.toISOString().slice(0, 16)}`));
-  const { data: ready } = await sb.from("content_items").select("id, format, category, approved_at, created_at, title").eq("status", "approved").is("slot_at", null).limit(300);
+  const { data: ready } = await sb.from("content_items").select("id, format, category, approved_at, created_at, title").eq("status", "approved").eq("brand", "israel_betiud").is("slot_at", null).limit(300);
   const queue = (ready ?? []).sort((a, b) => new Date(a.approved_at ?? a.created_at).getTime() - new Date(b.approved_at ?? b.created_at).getTime());
   const counts: Record<string, number> = {};
   const seq: string[] = [];

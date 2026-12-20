@@ -12,10 +12,10 @@ export default function PublishPlan() {
       const end = new Date(start.getTime() + 86400_000);
       const [{ data: p }, { data: sched }, { count: pendM }, { count: pendV }, { data: next }] = await Promise.all([
         sb().from("settings").select("value").eq("key", "publishing").single(),
-        sb().from("content_items").select("format").gte("slot_at", start.toISOString()).lt("slot_at", end.toISOString()),
-        sb().from("content_items").select("*", { count: "exact", head: true }).eq("status", "pending_review").eq("format", "message"),
-        sb().from("content_items").select("*", { count: "exact", head: true }).eq("status", "pending_review").eq("format", "video"),
-        sb().from("content_items").select("title, format, slot_at").gte("slot_at", new Date().toISOString()).order("slot_at").limit(6),
+        sb().from("content_items").select("format").eq("brand", "israel_betiud").gte("slot_at", start.toISOString()).lt("slot_at", end.toISOString()),
+        sb().from("content_items").select("*", { count: "exact", head: true }).eq("brand", "israel_betiud").eq("status", "pending_review").eq("format", "message"),
+        sb().from("content_items").select("*", { count: "exact", head: true }).eq("brand", "israel_betiud").eq("status", "pending_review").eq("format", "video"),
+        sb().from("content_items").select("title, format, slot_at").eq("brand", "israel_betiud").gte("slot_at", new Date().toISOString()).order("slot_at").limit(6),
       ]);
       const per = planPerDay(p!.value as any);
       setD({ per, m: (sched ?? []).filter((x) => x.format === "message").length, v: (sched ?? []).filter((x) => x.format === "video").length, pendM, pendV, next: next ?? [] });

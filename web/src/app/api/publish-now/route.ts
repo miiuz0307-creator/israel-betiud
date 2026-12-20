@@ -10,8 +10,9 @@ export async function POST(req: Request) {
   const { contentId } = (await req.json().catch(() => ({}))) as { contentId?: string };
   const q = engineQueue();
   if (!q || !contentId) return NextResponse.json({ error: "בקשה לא תקינה" }, { status: 400 });
-  const { data: c } = await s.from("content_items").select("status, render_status, approved_by").eq("id", contentId).single();
+  const { data: c } = await s.from("content_items").select("status, render_status, approved_by, brand").eq("id", contentId).single();
   if (!c) return NextResponse.json({ error: "לא נמצא" }, { status: 404 });
+  if (c.brand !== "israel_betiud") return NextResponse.json({ error: "פריט של \"הפגנות הימין\" לא מופץ אוטומטית – מורידים ומעלים לטיקטוק" }, { status: 409 });
   if (["queued", "rendering"].includes(c.render_status)) return NextResponse.json({ error: "הסרטון עדיין בעריכה" }, { status: 409 });
   if (!["pending_review", "approved", "scheduled"].includes(c.status)) return NextResponse.json({ error: "אי אפשר לפרסם פריט במצב הזה" }, { status: 409 });
   const now = new Date().toISOString();

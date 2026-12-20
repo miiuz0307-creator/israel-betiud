@@ -6,6 +6,7 @@ import { sb, login, workerId, setting, saveSetting, log, setIntegration } from "
 import { processIngest } from "./ingest.js";
 import { analyzeMedia } from "./analyze.js";
 import { renderContent } from "./render.js";
+import { processRp } from "./rp.js";
 import { scanYouTube, scanRss, knessetSync } from "./collect.js";
 import { budgetCheck, BudgetError, MissingKeyError, caps } from "./ai.js";
 import { restNow } from "./shabbat.js";
@@ -132,7 +133,12 @@ async function main() {
 
   const media = new Worker("media", async (job, token) => {
     try {
-      if (job.name === "ingest") return await processIngest(job, (id) => enqueueAnalyze(id, 2));
+      if (job.name === "ingest") {
+        await processIngest(job, (id) => enqueueAnalyze(id, 2));
+        const { data: m } = await sb.from("media_items").select("status, brand_request").eq("id", job.data.mediaId).single();
+        if (m?.status === "ready" && m.brand_request) await renderQ.add("rp", { mediaId: job.data.mediaId }, { ...opts, attempts: 2, jobId: `rp-${job.data.mediaId}` });
+        return;
+      }
       if (job.name === "analyze") return await analyzeMedia(job.data.mediaId, enqueueRender);
       if (job.name === "notify_item") {
         const { data: c } = await sb.from("content_items").select("title, format").eq("id", job.data.contentId).single();
@@ -144,7 +150,7 @@ async function main() {
     } catch (e) { return park(job, token, e); }
   }, { connection, concurrency: Number(process.env.CONCURRENCY ?? 2) });
 
-  const render = new Worker("render", async (job) => renderContent(job.data.contentId), { connection, concurrency: 1 });
+  const render = new Worker("render", async (job) => (job.name === "rp" ? processRp(job.data.mediaId) : renderContent(job.data.contentId)), { connection, concurrency: 1 });
 
   const gated = async (fn: () => Promise<unknown>) => {
     const engine = await setting<any>("engine", 0);

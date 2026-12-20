@@ -17,6 +17,7 @@ export const NAV: { href: string; label: string; icon: string; sub: string }[] =
   { href: "/", label: "דשבורד ראשי", icon: "home", sub: "תמונת מצב של המערכת" },
   { href: "/newsroom", label: "חדר חדשות", icon: "news", sub: "יצירת תכנים ומעקב אחרי הסטטוס שלהם" },
   { href: "/approvals", label: "מרכז אישורים", icon: "check", sub: "תכנים שממתינים לאישור אנושי" },
+  { href: "/protests", label: "הפגנות הימין · טיקטוק", icon: "play", sub: "סרטונים ממותגים להעלאה ידנית לטיקטוק" },
   { href: "/studio", label: "סטודיו וידאו", icon: "video", sub: "קליטה ועיבוד של סרטונים" },
   { href: "/archive", label: "ארכיון חכם", icon: "search", sub: "חיפוש בכל החומרים שנקלטו" },
   { href: "/sources", label: "ניהול מקורות", icon: "link", sub: "מקורות מורשים לאיסוף" },
