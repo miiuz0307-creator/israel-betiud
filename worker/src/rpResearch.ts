@@ -15,7 +15,7 @@ import { processRp } from "./rp.js";
  */
 
 type Cfg = { enabled: boolean; month_cap_ils: number; research_per_day: number; max_searches: number; research_model: string;
-  image_model: string; image_quality: string; image_size: string; topics?: string };
+  image_model: string; image_quality: string; image_size: string; topics?: string; telegram_channels?: string[] };
 
 const OFFICIAL = /(\.gov\.il|knesset\.gov\.il|police\.gov\.il|gpo\.gov\.il|idf\.il|court\.gov\.il)$/i;
 const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
@@ -44,13 +44,37 @@ const SYSTEM = `אתה עורך חדשות ובודק עובדות של עמוד
 - ציטוט מילולי רק אם הוא מופיע כך בדיוק בטקסט שמצאת. אחרת – לנסח כ"לפי הדיווח".
 - לא לייחס כוונה, שקר או פשע בלי ראיה ישירה. להבחין בין עובדה, טענה ודעה.
 - ציין תאריך אירוע מדויק (YYYY-MM-DD) כפי שמופיע במקורות. אם המקורות סותרים – ציין זאת ב-checks.
-- העדף אירועים מ-72 השעות האחרונות.
+- העדף אירועים מ-72 השעות האחרונות. חפש בכל מקור: אתרי חדשות, טלגרם, טיקטוק, X, יוטיוב. פוסט ברשת חברתית הוא \"claim\" של מי שפרסם אותו, עד שמקור נוסף מאשר.
+- כל מקור מקבל קרדיט מלא בשמו.
 - כותרת: headline עד 22 תווים (שורה לבנה), headline_red עד 16 תווים (פס אדום), subtitle עד 60 תווים, מתחיל ב"לפי הדיווח:" או ב"לפי [מקור]:" כשזו טענה.
 - caption לטיקטוק: 2–4 שורות, עובדות בלבד, בלי הבטחות צפייה, בלי "צפו בתיעוד" אם אין תיעוד.
 - visual: מה אפשר להציג באופן חוקי. "official_free" רק אם מצאת מקור רשמי שמתיר שימוש חופשי (למשל לשכת העיתונות הממשלתית – לע"מ, עם קרדיט). אחרת "user_footage" (המשתמש יצרף תיעוד שיש לו זכויות עליו). תמונה/סרטון מאתר חדשות אינם מותרים לשימוש.
 החזר JSON בלבד:
 {"stories":[{"title":"...","event_date":"YYYY-MM-DD","location":"...","facts":[{"text":"...","kind":"fact|claim","by":"...","sources":["url"]}],"quote":{"text":"...","by":"...","url":"..."}|null,"headline":"...","headline_red":"...","subtitle":"...","caption":"...","visual":{"kind":"user_footage|official_free","note":"...","url":null},"checks":{"conflicts":"...","missing":"..."}}]}
 מקסימום 2 סיפורים. אם אין סיפור שעומד בכללים – {"stories":[]}.`;
+
+/** Recent public posts of Telegram channels (text only, via the public t.me/s preview). Used as leads, never as proof. */
+async function telegramLeads(channels: string[]) {
+  const out: { url: string; text: string; date: string; channel: string }[] = [];
+  const since = Date.now() - 36 * 3600_000;
+  for (const raw of channels.slice(0, 15)) {
+    const ch = raw.trim().replace(/^@|^https?:\/\/t\.me\/(s\/)?/g, "").split(/[/?]/)[0];
+    if (!/^[A-Za-z0-9_]{4,64}$/.test(ch)) continue;
+    try {
+      const html = await (await fetch(`https://t.me/s/${ch}`, { headers: { "user-agent": "Mozilla/5.0" } })).text();
+      const parts = html.split('class="tgme_widget_message_wrap').slice(1);
+      for (const p of parts.slice(-15)) {
+        const post = p.match(/data-post="([^"]+)"/)?.[1];
+        const date = p.match(/<time[^>]*datetime="([^"]+)"/)?.[1];
+        const body = p.match(/tgme_widget_message_text[^>]*>([\s\S]*?)<\/div>/)?.[1];
+        if (!post || !date || !body || new Date(date).getTime() < since) continue;
+        const text = body.replace(/<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+        if (text.length > 30) out.push({ url: `https://t.me/${post}`, text: text.slice(0, 700), date, channel: ch });
+      }
+    } catch { /* channel unavailable – skip */ }
+  }
+  return out.slice(-40);
+}
 
 /** One research run. Returns how many stories were saved for review. */
 export async function rpResearchRound(force = false) {
@@ -70,8 +94,11 @@ export async function rpResearchRound(force = false) {
   const prompt = `היום ${today}. חפש עכשיו את העדכונים האחרונים בנושאי העמוד והחזר עד 2 סיפורים שעומדים בכללים.
 ${cfg.topics ? `דגשים: ${cfg.topics}\n` : ""}אל תחזור על סיפורים שכבר הוכנו: ${(recent ?? []).map((r) => r.title).join(" | ") || "אין"}`;
 
-  const messages: any[] = [{ role: "user", content: prompt }];
+  const leads = await telegramLeads(cfg.telegram_channels ?? []);
   const found = new Map<string, { title: string; page_age?: string }>();
+  for (const l of leads) found.set(l.url, { title: `טלגרם @${l.channel}`, page_age: l.date });
+  const leadText = leads.length ? `\n\nפוסטים אחרונים מערוצי טלגרם ציבוריים (רמזים בלבד – טענה עד שמאומת בחיפוש; מותר לצטט כמקור עם הקישור שלהם):\n${leads.map((l) => `[${l.url} · ${l.date}] ${l.text}`).join("\n---\n")}` : "";
+  const messages: any[] = [{ role: "user", content: prompt + leadText }];
   const cited: string[] = [];
   let inT = 0, outT = 0, searches = 0, text = "";
   for (let turn = 0; turn < 3; turn++) {

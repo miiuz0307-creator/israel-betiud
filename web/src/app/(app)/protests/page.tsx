@@ -276,6 +276,8 @@ function LineCard() {
         <span className="badge">הוצאה בפועל החודש: ₪{(spent * rate).toFixed(2)}</span>
       </div>
       <p className="small muted">הערכה: מחקר אחד ≈ ₪0.5–1 (Claude + עד {cfg.max_searches} חיפושים). איור AI ≈ ₪0.15. בקצב של 2 מחקרים ביום ו-1 איור ביום ≈ ₪35–60 בחודש. בהגעה לתקרה הכל נעצר ותקבל התראה. כפתור עצירת החירום עוצר גם את זה.</p>
+      <div className="field" style={{ marginTop: 8 }}><label>ערוצי טלגרם ציבוריים למעקב (מופרדים בפסיק)</label>
+        <input className="input" defaultValue={(cfg.telegram_channels ?? []).join(", ")} placeholder="@channel1, @channel2" onBlur={(e) => save({ telegram_channels: e.target.value.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean) })} /></div>
       <div className="row" style={{ gap: 8, marginTop: 8 }}>
         {(["ANTHROPIC_API_KEY", "OPENAI_API_KEY"] as const).map((n) => (
           <div key={n} className="field" style={{ flex: 1, minWidth: 240 }}>
