@@ -19,7 +19,7 @@ export type RpRequest = {
   brand: "right_protests"; headline: string; headline_red?: string | null; subtitle?: string | null;
   event_date?: string | null; location?: string | null;
   credit: string; source_url?: string | null; caption?: string | null; trim_start?: number | null; trim_end?: number | null;
-  rights_basis: string; historical?: boolean; still_seconds?: number | null;
+  rights_basis: string; historical?: boolean; still_seconds?: number | null; ai_illustration?: boolean; ai_prompt?: string | null; story_id?: string | null;
 };
 
 const W = 1080, H = 1920, RED = "&H002A1EE8", DARK = "&H00000000", RED_FF = "0xE81E2A";
@@ -119,7 +119,9 @@ export async function renderRp(src: string, req: RpRequest, out: string, dir: st
   const bottom = vy + fh;
   // date / place / source under the frame
   const d = fmtDate(req.event_date);
-  const meta = [d && (req.historical ? `תיעוד מ-${d}` : d), req.location, `מקור: ${req.credit}`].filter(Boolean).join(" · ");
+  const meta = req.ai_illustration
+    ? ["איור AI – לא תיעוד", d, `מקור הידיעה: ${req.credit}`].filter(Boolean).join(" · ")
+    : [d && (req.historical ? `תיעוד מ-${d}` : d), req.location, `מקור: ${req.credit}`].filter(Boolean).join(" · ");
   ev.push(text(4, "L", W / 2, bottom + 44, meta.slice(0, 80), `\\fs${fit(meta, 980, 46, 30)}\\c&H00C8C8C8&`));
   // bottom brand line
   // bottom: "הפגנות הימין" on the right of a red dot, "עדכונים" on its left, centred as a group
@@ -171,6 +173,7 @@ export function rpCaption(r: RpRequest) {
     r.subtitle?.trim() || null,
     [d && (r.historical ? `תיעוד מ-${d}` : d), r.location].filter(Boolean).join(" · "),
     r.caption?.trim() || null,
+    r.ai_illustration ? "(התמונה: איור שנוצר ב-AI, לא תיעוד)" : null,
     `מקור: ${r.credit}${r.source_url ? ` – ${r.source_url}` : ""}`,
     "#הפגנות_הימין #עדכונים",
   ].filter(Boolean).join("\n");
@@ -203,6 +206,7 @@ export async function processRp(mediaId: string) {
       title: req.headline.slice(0, 300), body: rpCaption(req), format: "video", dedupe_key: `rp:${mediaId}`,
       outputs: [{ format: "vertical", media_id: mi.id }], output_media_id: mi.id, render_status: "done",
     }, [{ media_id: mediaId, url: req.source_url ?? null, note: `${req.credit} · זכויות: ${req.rights_basis}` }], `${req.headline} ${req.location ?? ""} ${req.event_date ?? ""}`);
+    if (id && req.story_id) await sb.from("rp_stories").update({ status: "used", used_media_id: mediaId }).eq("id", req.story_id);
     if (!id) await notify("הפגנות הימין: לא נוצר", `"${req.headline}" דומה מאוד לסרטון שכבר הוכן השבוע`, "/approvals");
     await log("rp_rendered", "media_items", mediaId, { title: req.headline });
   } finally { await rm(dir, { recursive: true, force: true }); }

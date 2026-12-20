@@ -49,3 +49,11 @@ export function engineQueue(): Queue | null {
   if (!engineQ) engineQ = new Queue("engine", { connection: conn });
   return engineQ;
 }
+
+let renderQ: Queue | null = null;
+export function renderQueue(): Queue | null {
+  const conn = redisConn();
+  if (!conn) return null;
+  if (!renderQ) renderQ = new Queue("render", { connection: conn });
+  return renderQ;
+}

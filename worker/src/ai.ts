@@ -14,8 +14,16 @@ type Models = { claude_analysis: string; claude_fast: string; claude_extract: st
 export const models = () => setting<Models>("ai_models", 60_000);
 const prices = () => setting<Prices>("ai_prices", 60_000);
 
-function key(name: string) {
-  const v = process.env[name];
+/** API keys: server environment first, else the write-only store the admin fills from the app (worker_secrets, worker-readable only). */
+const secretCache: Record<string, string> = {};
+export async function loadSecrets() {
+  const { data } = await sb.from("worker_secrets").select("key, value").like("key", "env:%");
+  for (const k of Object.keys(secretCache)) delete secretCache[k];
+  for (const r of data ?? []) secretCache[r.key.slice(4)] = r.value;
+}
+export const hasKey = (name: string) => !!(process.env[name] || secretCache[name]);
+export function key(name: string) {
+  const v = process.env[name] || secretCache[name];
   if (!v) throw new MissingKeyError(`${name} לא מוגדר בשרת`);
   return v;
 }
@@ -71,7 +79,7 @@ export async function trialSpendUsd(startedAt: string) {
   return aiUsd + measured + Math.max(0, days - measuredDays) * perDay;
 }
 
-async function tokenCost(model: string, inTok: number, outTok: number) {
+export async function tokenCost(model: string, inTok: number, outTok: number) {
   const p = (await prices())[model];
   if (!p) return null;
   return (inTok * (p.in ?? 0) + outTok * (p.out ?? 0)) / 1_000_000;
@@ -80,12 +88,12 @@ async function estimateTokens(model: string, inTok: number, outTok: number) {
   return (await tokenCost(model, inTok, outTok)) ?? 0;
 }
 
-async function record(provider: string, model: string, operation: string, inU: number, outU: number, cost: number | null, mediaId?: string | null) {
+export async function record(provider: string, model: string, operation: string, inU: number, outU: number, cost: number | null, mediaId?: string | null) {
   const pipeline = pipelineCtx.getStore()?.pipeline ?? "shared";
   await sb.from("ai_usage").insert({ provider, model, operation, input_units: inU, output_units: outU, cost_usd: cost, media_id: mediaId ?? null, pipeline });
 }
 
-function parseJSON<T>(text: string): T {
+export function parseJSON<T>(text: string): T {
   const t = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "");
   const start = t.search(/[\[{]/);
   return JSON.parse(start > 0 ? t.slice(start) : t) as T;

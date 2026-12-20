@@ -7,8 +7,9 @@ import { processIngest } from "./ingest.js";
 import { analyzeMedia } from "./analyze.js";
 import { renderContent } from "./render.js";
 import { processRp } from "./rp.js";
+import { rpResearchRound, rpIllustrate, rpGuard } from "./rpResearch.js";
 import { scanYouTube, scanRss, knessetSync } from "./collect.js";
-import { budgetCheck, BudgetError, MissingKeyError, caps } from "./ai.js";
+import { budgetCheck, BudgetError, MissingKeyError, caps, loadSecrets } from "./ai.js";
 import { restNow } from "./shabbat.js";
 import { notify, initPush } from "./notify.js";
 import { protocolsRound, odata, protocolText, parseProtocol } from "./knesset.js";
@@ -130,6 +131,8 @@ async function main() {
   await connection.ping();
   await setIntegration("redis", true);
   await initPush();
+  await loadSecrets().catch(() => {});
+  setInterval(() => { loadSecrets().catch(() => {}); }, 60_000);
 
   const media = new Worker("media", async (job, token) => {
     try {
@@ -150,7 +153,7 @@ async function main() {
     } catch (e) { return park(job, token, e); }
   }, { connection, concurrency: Number(process.env.CONCURRENCY ?? 2) });
 
-  const render = new Worker("render", async (job) => (job.name === "rp" ? processRp(job.data.mediaId) : renderContent(job.data.contentId)), { connection, concurrency: 1 });
+  const render = new Worker("render", async (job) => (job.name === "rp" ? processRp(job.data.mediaId) : job.name === "rp_illustrate" ? rpIllustrate(job.data.mediaId).catch(rpGuard) : renderContent(job.data.contentId)), { connection, concurrency: 1 });
 
   const gated = async (fn: () => Promise<unknown>) => {
     const engine = await setting<any>("engine", 0);
@@ -168,6 +171,10 @@ async function main() {
     if (job.name === "publish_now") return publishDue(job.data.contentId);
     if (job.name === "anomaly") return anomalyCheck();
     if (job.name === "probe") return probeOfficial();
+    if (job.name === "rp_research" || job.name === "rp_research_now") {
+      if ((await restNow()).rest) return 0;
+      return rpResearchRound(job.name === "rp_research_now").catch(rpGuard);
+    }
   }, { connection, concurrency: 1 });
 
   for (const w of [media, render, engine]) w.on("failed", (j, e) => {
@@ -176,6 +183,7 @@ async function main() {
   });
   await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
   await engineQ.upsertJobScheduler("knesset", { every: 3600_000 }, { name: "knesset" });
+  await engineQ.upsertJobScheduler("rp_research", { pattern: "17 9,17 * * 0-5", tz: "Asia/Jerusalem" }, { name: "rp_research" });
   await engineQ.add("knesset", {}, { jobId: `knesset-boot-${Date.now()}`, removeOnComplete: true, removeOnFail: 20 });
   await engineQ.upsertJobScheduler("protocols", { every: 30 * 60_000 }, { name: "protocols" });
   await engineQ.upsertJobScheduler("cards", { every: 60 * 60_000 }, { name: "cards" });
