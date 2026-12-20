@@ -101,7 +101,7 @@ function RpItem({ c, canAct, onChange }: { c: any; canAct: boolean; onChange: ()
 
 function RpForm({ onDone }: { onDone: () => void }) {
   const [file, setFile] = useState<File | null>(null);
-  const [f, setF] = useState({ headline: "", event_date: "", location: "", credit: "", source_url: "", caption: "", trim_start: "", trim_end: "", basis: "own", basis_note: "", historical: false });
+  const [f, setF] = useState({ headline: "", headline_red: "", subtitle: "", still_seconds: "15", event_date: "", location: "", credit: "", source_url: "", caption: "", trim_start: "", trim_end: "", basis: "own", basis_note: "", historical: false });
   const [ok, setOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState("");
@@ -114,19 +114,20 @@ function RpForm({ onDone }: { onDone: () => void }) {
     if (!file) return setErr("בחר קובץ וידאו");
     if (file.size > MAX_BYTES) return setErr("הקובץ גדול מ-50MB");
     if (!f.headline.trim() || !f.credit.trim()) return setErr("חובה כותרת וקרדיט / מקור");
+    const isImg = file.type.startsWith("image/");
     if (!ok) return setErr("צריך לאשר שיש לך זכות להשתמש בסרטון");
     setBusy(true);
     try {
       const { data: u } = await sb().auth.getUser();
       const req = {
-        brand: "right_protests", headline: f.headline.trim(), event_date: f.event_date || null, location: f.location.trim() || null,
+        brand: "right_protests", headline: f.headline.trim(), headline_red: f.headline_red.trim() || null, subtitle: f.subtitle.trim() || null, still_seconds: Number(f.still_seconds) || 15, event_date: f.event_date || null, location: f.location.trim() || null,
         credit: f.credit.trim(), source_url: f.source_url.trim() || null, caption: f.caption.trim() || null,
         trim_start: f.trim_start ? Number(f.trim_start) : null, trim_end: f.trim_end ? Number(f.trim_end) : null,
         rights_basis: `${BASIS[f.basis]}${f.basis_note ? ` – ${f.basis_note}` : ""}`, historical: f.historical,
       };
       setStep("יוצר רשומה…");
       const { data: m, error } = await sb().from("media_items").insert({
-        title: `הפגנות הימין: ${req.headline}`.slice(0, 300), kind: "video", mime: file.type || null, size_bytes: file.size,
+        title: `הפגנות הימין: ${req.headline}`.slice(0, 300), kind: isImg ? "image" : "video", mime: file.type || null, size_bytes: file.size,
         rights: f.basis === "licensed" ? "licensed" : "authorized", rights_notes: req.rights_basis, editable: true,
         published_at: f.event_date ? new Date(f.event_date).toISOString() : null, original_url: null,
         analysis_status: "none", created_by: u.user?.id, brand_request: req, metadata: { original_filename: file.name },
@@ -142,7 +143,7 @@ function RpForm({ onDone }: { onDone: () => void }) {
       if (!r.ok) throw new Error((await r.json()).error);
       await logActivity("rp_uploaded", "media_items", m.id, { title: req.headline });
       setFile(null); setOk(false); if (ref.current) ref.current.value = "";
-      setF({ ...f, headline: "", caption: "", trim_start: "", trim_end: "", source_url: "" });
+      setF({ ...f, headline: "", headline_red: "", subtitle: "", caption: "", trim_start: "", trim_end: "", source_url: "" });
       onDone();
     } catch (e2) { setErr((e2 as Error).message); } finally { setBusy(false); setStep(""); }
   }
@@ -150,8 +151,10 @@ function RpForm({ onDone }: { onDone: () => void }) {
   return (
     <form className="card" onSubmit={submit}>
       <h2><Icon name="upload" /> סרטון חדש להפגנות הימין</h2>
-      <div className="field"><label>קובץ וידאו (עד 50MB)</label><input ref={ref} className="input" type="file" accept="video/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></div>
-      <div className="field"><label>כותרת על הסרטון *</label><input className="input" value={f.headline} onChange={up("headline")} placeholder="מה רואים – עובדה, בלי פרשנות" maxLength={70} /></div>
+      <div className="field"><label>סרטון או תמונה (עד 50MB)</label><input ref={ref} className="input" type="file" accept="video/*,image/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></div>
+      <div className="field"><label>כותרת – שורה לבנה גדולה *</label><input className="input" value={f.headline} onChange={up("headline")} placeholder="למשל: אלפים הפגינו בקפלן" maxLength={44} /></div>
+      <div className="field"><label>שורה על פס אדום</label><input className="input" value={f.headline_red} onChange={up("headline_red")} placeholder="קצר, 2–3 מילים" maxLength={22} /></div>
+      <div className="field"><label>שורת הסבר</label><input className="input" value={f.subtitle} onChange={up("subtitle")} placeholder="לפי הדיווח: … (מי מסר, מה בדיוק)" maxLength={70} /></div>
       <div className="row">
         <div className="field" style={{ flex: 1 }}><label>תאריך האירוע</label><input className="input" type="date" value={f.event_date} onChange={up("event_date")} /></div>
         <div className="field" style={{ flex: 1 }}><label>מקום</label><input className="input" value={f.location} onChange={up("location")} placeholder="כיכר קפלן, תל אביב" /></div>
@@ -164,6 +167,7 @@ function RpForm({ onDone }: { onDone: () => void }) {
       <div className="row">
         <div className="field" style={{ flex: 1 }}><label>לחתוך מ-שנייה</label><input className="input" type="number" min={0} value={f.trim_start} onChange={up("trim_start")} /></div>
         <div className="field" style={{ flex: 1 }}><label>עד שנייה</label><input className="input" type="number" min={0} value={f.trim_end} onChange={up("trim_end")} /></div>
+        <div className="field" style={{ flex: 1 }}><label>אורך לתמונה (שניות)</label><input className="input" type="number" min={5} max={60} value={f.still_seconds} onChange={up("still_seconds")} /></div>
       </div>
       <div className="field"><label>טקסט נוסף לפוסט בטיקטוק</label><textarea className="input" value={f.caption} onChange={up("caption")} placeholder="עובדות בלבד. טענה של מישהו – לציין שזו טענה ושל מי." /></div>
       <div className="row">
