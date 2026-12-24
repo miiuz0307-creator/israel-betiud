@@ -8,6 +8,7 @@ import { analyzeMedia } from "./analyze.js";
 import { renderContent } from "./render.js";
 import { processRp } from "./rp.js";
 import { rpResearchRound, rpIllustrate, rpGuard } from "./rpResearch.js";
+import { rpAutoRound } from "./rpAuto.js";
 import { scanYouTube, scanRss, knessetSync } from "./collect.js";
 import { budgetCheck, BudgetError, MissingKeyError, caps, loadSecrets } from "./ai.js";
 import { restNow } from "./shabbat.js";
@@ -171,6 +172,7 @@ async function main() {
     if (job.name === "publish_now") return publishDue(job.data.contentId);
     if (job.name === "anomaly") return anomalyCheck();
     if (job.name === "probe") return probeOfficial();
+    if (job.name === "rp_auto") return rpAutoRound();
     if (job.name === "rp_research" || job.name === "rp_research_now") {
       if ((await restNow()).rest) return 0;
       return rpResearchRound(job.name === "rp_research_now").catch(rpGuard);
@@ -183,6 +185,7 @@ async function main() {
   });
   await engineQ.upsertJobScheduler("tick", { every: 5 * 60_000 }, { name: "tick" });
   await engineQ.upsertJobScheduler("knesset", { every: 3600_000 }, { name: "knesset" });
+  await engineQ.upsertJobScheduler("rp_auto", { every: 2 * 60_000 }, { name: "rp_auto" });
   await engineQ.upsertJobScheduler("rp_research", { pattern: "17 9,17 * * 0-5", tz: "Asia/Jerusalem" }, { name: "rp_research" });
   await engineQ.add("knesset", {}, { jobId: `knesset-boot-${Date.now()}`, removeOnComplete: true, removeOnFail: 20 });
   await engineQ.upsertJobScheduler("protocols", { every: 30 * 60_000 }, { name: "protocols" });
